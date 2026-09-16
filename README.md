@@ -1,0 +1,68 @@
+# terhui
+
+SSH-only terminal emulator with an encrypted credential vault, a built-in SFTP/FTP file manager
+and a remote directory index for instant `cd`. Built on Electron, [xterm.js](https://xtermjs.org),
+[ssh2](https://github.com/mscdex/ssh2) and [basic-ftp](https://github.com/patrickjuchli/basic-ftp).
+
+```
+npm install        # deps (ssh2 native helpers, node-pty for tests, Electron binary)
+npm start          # run
+npm test           # backend tests (spins up an in-process SSH server)
+npm run dist:linux # AppImage + deb   (dist:win → nsis + portable, dist:mac → dmg)
+```
+
+## Features
+
+**Terminal**
+- xterm.js with WebGL renderer (DOM fallback), 24-bit colour, Unicode 11 wide chars / emoji, 10k+ scrollback.
+- Tabs, search (Ctrl+Shift+F), clickable URLs, copy/paste (Ctrl+Shift+C / Ctrl+Shift+V, middle/right click).
+- Reconnect on `Enter` after a dropped session, `Ctrl+Scroll` / `Ctrl +`/`-` zoom.
+- Appearance: 12 built-in colour schemes, import of xterm / Windows Terminal JSON schemes,
+  wallpaper (any image) with dim/blur/fit, terminal opacity, padding, font, cursor; the UI is tinted from the scheme.
+
+**Credential vault**
+- `vault.json` in the user-data dir, AES-256-GCM, key from master password via scrypt (N=2^15).
+- Per host: name, group, colour, host/port, user, password **or** private key (pasted or file) + passphrase **or** ssh-agent,
+  start dir, index root, notes. FTP hosts (plain / explicit TLS / implicit TLS) live in the same list.
+- Import `~/.ssh/config`, export/import JSON, change master password, auto-lock timer, quick connect `user@host:port`.
+- Host keys: trust-on-first-use with SHA256 fingerprint prompt, loud warning when a key changes; keyboard-interactive auth supported.
+
+**File manager (Ctrl+Shift+E / F11)**
+- Two panes, each can be Local, SFTP (same SSH connection as the tab, no second login) or FTP.
+- Copy between any two panes (F5) incl. recursive directories, background transfer queue with progress and cancel,
+  mkdir (F7), new file, rename (F6), delete (F8), chmod, hidden files, type-to-filter, sort, drag & drop
+  (between panes and from the OS), built-in text editor (Ctrl+S), `cd` the terminal to the current folder,
+  "follow terminal" (tracks the shell cwd via window title / OSC 7).
+
+**Directory index (Ctrl+P)**
+- Builds a list of all directories (optionally files) on the host with one `find` over the SSH session
+  (FTP: recursive walk), gzipped on disk per host. Fuzzy search (multi-term, subsequence, basename boost),
+  `Enter` → `cd` in the terminal, `Ctrl+Enter` → open in the file panel. Rebuild any time, cancel, custom root.
+
+## Shortcuts
+
+| Keys | Action |
+| --- | --- |
+| Ctrl+P | Jump to indexed directory |
+| Ctrl+Shift+E / F11 | Toggle file manager |
+| Ctrl+Shift+F | Search in terminal |
+| Ctrl+Shift+T | Focus quick connect |
+| Ctrl+Shift+N | Duplicate current session |
+| Ctrl+Shift+W | Close tab |
+| Ctrl+Tab / Ctrl+Shift+Tab, Alt+1..9 | Switch tabs |
+| Ctrl+Shift+H | Toggle host sidebar |
+| Ctrl+Shift+L | Lock vault |
+| Ctrl+, | Settings |
+| File panes: F2 refresh, F4 edit, F5 copy, F6 rename, F7 mkdir, F8 delete, Tab switch pane, Ctrl+L path | |
+
+## Layout
+
+```
+src/main/      Electron main: vault.js, ssh-manager.js, fs-backends.js (local/sftp/ftp + transfers), indexer.js, main.js (IPC)
+src/preload/   contextBridge API (sandboxed renderer, no Node access)
+src/renderer/  UI: app.js, terminal.js (xterm), hosts.js, files.js, jump.js, themes.js, i18n.js (en/ru), ui.js
+test/          node:test suite + in-process SSH server (ssh2 server + node-pty + OpenSSH sftp-server)
+```
+
+Data lives in Electron's user-data directory (`~/.config/terhui` on Linux): `vault.json`, `known_hosts.json`,
+`settings.json`, `index/*.json.gz`, `themes/*.json`. Set `TERHUI_USER_DATA=/path` to relocate it.
