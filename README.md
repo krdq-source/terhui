@@ -29,6 +29,9 @@ npm run dist:linux # AppImage + deb   (dist:win → Setup installer + portable e
   on the edge of a pane docks it beside that pane, outside every window opens a new one. `Esc` cancels.
   The tab menu lists the other windows too ("Move to window …", "Move back to main window").
   Closing a torn-off window closes its sessions.
+- Nerd Font icons (powerline arrows, git/folder glyphs in prompts like Starship or oh-my-posh) work out of the box:
+  a symbols-only Nerd Font is bundled and appended to every font stack, so nothing has to be installed on the host machine.
+  Emoji use the system emoji font.
 - Appearance: 12 built-in colour schemes, import of xterm / Windows Terminal JSON schemes,
   wallpaper (any image) with dim/blur/fit, terminal opacity, padding, font, cursor; the UI is tinted from the scheme.
 - Window: OS frame with Window Controls Overlay (tabs live in the title bar, native caption buttons, Win11 snap layouts and
@@ -106,6 +109,8 @@ src/preload/   contextBridge API (sandboxed renderer, no Node access)
 src/renderer/  UI: app.js, terminal.js (xterm), hosts.js, files.js, jump.js, themes.js, i18n.js (en/ru), ui.js
 test/          node:test suite + in-process SSH server (ssh2 server + node-pty + OpenSSH sftp-server)
 ```
+
+Bundled font: `assets/fonts/SymbolsNerdFontMono.woff2` from [Nerd Fonts](https://github.com/ryanoasis/nerd-fonts) (MIT, licence next to it).
 
 Data lives in Electron's user-data directory (`~/.config/terhui` on Linux): `vault.json`, `known_hosts.json`,
 `settings.json`, `index/*.json.gz`, `themes/*.json`. Set `TERHUI_USER_DATA=/path` to relocate it.
