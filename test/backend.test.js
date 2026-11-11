@@ -20,8 +20,11 @@ test('vault: create/unlock/upsert/secrets kept', () => {
   assert.equal(h.hasPassword, true); assert.equal(h.password, undefined); assert.equal(h.port, 2222);
   v.upsert({ id: h.id, name: 'srv2', host: '10.0.0.1', username: 'root', password: Vault.KEEP });
   assert.equal(v.get(h.id).password, 'pw');
+  assert.deepEqual(v.secrets(h.id), { password: 'pw', privateKey: '', passphrase: '' });
+  assert.equal(v.secrets('nope'), null);
   v.lock();
   assert.throws(() => v.list(), /locked/);
+  assert.throws(() => v.secrets(h.id), /locked/);
   assert.throws(() => v.unlock('wrong'), { code: 'BAD_PASSWORD' });
   assert.equal(v.unlock('master'), 1);
   assert.equal(v.list()[0].name, 'srv2');

@@ -190,6 +190,12 @@ class Vault {
     return { ...rest, hasPassword: !!password, hasPrivateKey: !!privateKey, hasPassphrase: !!passphrase };
   }
 
+  /** The stored secrets of one host, for the editor's reveal/copy buttons. Only while the vault is unlocked. */
+  secrets(id) {
+    const h = this.get(id);
+    return h ? { password: h.password || '', privateKey: h.privateKey || '', passphrase: h.passphrase || '' } : null;
+  }
+
   _requireUnlocked() { if (!this.key) throw new VaultLockedError(); }
 
   _save() {

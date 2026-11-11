@@ -6,11 +6,13 @@ const path = require('path');
 const { Vault, parseSshConfig } = require('./vault');
 const { SessionManager, KnownHosts } = require('./ssh-manager');
 const { LocalFS, SftpFS, FtpFS, TransferManager } = require('./fs-backends');
+const elevate = require('./elevate');
 const { Indexer } = require('./indexer');
 const { HistoryStore } = require('./history');
 const { LocalShellManager, detectProfiles, localHistoryFiles } = require('./local-shell');
 const stats = require('./stats');
 const { QuickUnlock } = require('./quick-unlock');
+const { Updater } = require('./updater');
 
 if (process.env.TERHUI_USER_DATA) app.setPath('userData', process.env.TERHUI_USER_DATA);
 app.setName('terhui');
@@ -40,15 +42,18 @@ const DEFAULT_SETTINGS = {
   // window chrome: 'integrated' = OS frame + Window Controls Overlay (tabs live in the title bar), 'native' = plain OS title bar
   windowFrame: 'integrated', winMaterial: 'none', chromeBg: '#202329', chromeFg: '#d4d7dd',
   shellIntegration: true, ctrlWClosesTab: false,
+  autoUpdate: true,      // check GitHub releases on start and every few hours
   localProfiles: null,   // null = not detected yet; [] = user removed all
   recent: [],            // last connections shown in the sidebar footer
 };
 const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif'];
 
 let win = null;
-let vault, knownHosts, sessions, transfers, indexer, settings, history, shells, quick;
+let vault, knownHosts, sessions, transfers, indexer, settings, history, shells, quick, updater;
 const localFS = new LocalFS();
 const ftpConns = new Map();  // fsId -> FtpFS
+const elevated = new Map();  // fsId 'elev:<base>:<method>:<user>' -> ElevatedSession (sftp-server run through sudo/su)
+const elevPasswords = new Map();  // '<base>|<method>|<user>' -> password that worked (memory only, dropped with the session)
 const pending = new Map();   // prompt id -> resolve
 let promptSeq = 1;
 
@@ -91,7 +96,42 @@ function resolveFS(fsId) {
   if (fsId === 'local') return localFS;
   if (fsId.startsWith('sftp:')) return new SftpFS(sessions.require(fsId.slice(5)));
   if (fsId.startsWith('ftp:')) { const f = ftpConns.get(fsId); if (!f) throw new Error('FTP not connected'); return f; }
+  if (fsId.startsWith('elev:')) { const e = elevated.get(fsId); if (!e || e.closed) throw new Error('Elevated session closed'); return new SftpFS(e); }
   throw new Error('Unknown fs ' + fsId);
+}
+
+// ---------- privilege escalation of a file pane (sudo / su) ----------
+// base: 'local' or 'sftp:<sessionId>'. The elevated pane gets its own fsId and is a normal SFTP file system for
+// list/edit/copy/chmod/delete. The password is asked through the renderer only when sudo/su prompts for it.
+async function elevateFS(base, { method, user }) {
+  method = method === 'su' ? 'su' : 'sudo';
+  user = String(user || 'root').trim();
+  if (!elevate.validUser(user)) throw new Error('Invalid user name: ' + user);
+  let spawn, session = null, loginUser, hostLabel;
+  if (base === 'local') {
+    if (process.platform === 'win32') throw new Error('Elevating the local pane is not available on Windows');
+    spawn = elevate.spawnLocal; loginUser = os.userInfo().username; hostLabel = os.hostname();
+  } else if (base.startsWith('sftp:')) {
+    session = sessions.require(base.slice(5));
+    spawn = (cmd) => elevate.spawnRemote(session, cmd); loginUser = session.entry.username; hostLabel = session.entry.host;
+  } else throw new Error('This file system cannot be elevated');
+  const fsId = `elev:${base}:${method}:${user}`;
+  const existing = elevated.get(fsId);
+  if (existing && !existing.closed) return { fsId, base, method, user };
+  const key = `${base}|${method}|${user}`;
+  // sudo asks for the login user's own password: try the one this SSH session logged in with before asking
+  const seed = elevPasswords.get(key) ?? (method === 'sudo' && session && session.entry.password ? session.entry.password : null);
+  const r = await elevate.openElevated({
+    method, user, spawn, password: seed, sftpServer: base === 'local' ? process.env.TERHUI_SFTP_SERVER || null : null,
+    askPassword: (info) => askRenderer('elevate', { ...info, host: hostLabel, passwordOf: method === 'sudo' ? loginUser : user }),
+  });
+  if (r.password != null) elevPasswords.set(key, r.password);
+  const es = new elevate.ElevatedSession({ id: fsId, base, method, user, sftp: r.sftp });
+  elevated.set(fsId, es);
+  r.sftp.on('close', () => { if (elevated.get(fsId) === es) { elevated.delete(fsId); sendAll('fs:elevClosed', { fsId }); } });
+  if (session) session.once('close', () => { es.close(); for (const k of [...elevPasswords.keys()]) if (k.startsWith(base + '|')) elevPasswords.delete(k); });
+  logLine('elevated', base, 'as', user, 'via', method);
+  return { fsId, base, method, user };
 }
 
 function serializeError(err) {
@@ -264,7 +304,7 @@ function registerIpc() {
   handle('vault:status', () => ({ exists: vault.exists(), unlocked: vault.isUnlocked() }));
   handle('vault:create', (pw) => { vault.create(pw); return true; });
   handle('vault:unlock', (pw) => vault.unlock(pw));
-  handle('vault:lock', () => { vault.lock(); return true; });
+  handle('vault:lock', () => { vault.lock(); elevPasswords.clear(); return true; });
   handle('vault:changeMaster', async (o, n) => { vault.changeMaster(o, n); if (quick.enabled()) { try { await quick.enable(vault.exportKey()); } catch (_) { quick.disable(); } } return true; });
   // quick unlock (Touch ID / Windows Hello)
   handle('quick:status', async () => ({ method: await quick.method(), enabled: quick.enabled() }));
@@ -280,6 +320,7 @@ function registerIpc() {
   // hosts
   handle('hosts:list', () => vault.list());
   handle('hosts:get', (id) => Vault.publicView(vault.get(id)));
+  handle('hosts:secrets', (id) => vault.secrets(id));
   handle('hosts:save', (entry) => vault.upsert(entry));
   handle('hosts:remove', (id) => vault.remove(id));
   handle('hosts:importSshConfig', () => {
@@ -359,6 +400,8 @@ function registerIpc() {
   handle('fs:chmod', (fsId, p, mode) => resolveFS(fsId).chmod(p, mode));
   handle('fs:readFile', async (fsId, p, limit) => { const r = await resolveFS(fsId).readFile(p, limit || 1024 * 1024); return { text: r.data.toString('utf8'), truncated: r.truncated, size: r.size, binary: isBinary(r.data) }; });
   handle('fs:writeFile', (fsId, p, text) => resolveFS(fsId).writeFile(p, Buffer.from(text, 'utf8')));
+  handle('fs:elevate', (base, opts) => elevateFS(base, opts || {}));
+  handle('fs:unelevate', (fsId) => { const e = elevated.get(fsId); if (e) { elevated.delete(fsId); e.close(); } return true; });
   handle('fs:openLocal', (p) => shell.openPath(p));
   handle('fs:showLocal', (p) => { shell.showItemInFolder(p); return true; });
 
@@ -560,6 +603,9 @@ function registerIpc() {
     for (const w of windows) { if (w.isDestroyed()) continue; if (settings.windowFrame !== 'native' && process.platform !== 'darwin' && typeof w.setTitleBarOverlay === 'function') { try { w.setTitleBarOverlay({ color: bg, symbolColor: fg, height: 32 }); } catch (_) {} } if (!(process.platform === 'win32' && settings.winMaterial && settings.winMaterial !== 'none')) w.setBackgroundColor(bg); }
     return true;
   });
+  handle('update:state', () => updater.state);
+  handle('update:check', () => updater.check());
+  handle('update:install', () => updater.install());
   handle('app:relaunch', () => { app.__quitting = true; app.relaunch(); app.quit(); return true; });
   handle('theme:native', () => nativeTheme.shouldUseDarkColors);
 }
@@ -589,10 +635,13 @@ else {
     shells = new LocalShellManager(ud);
     shells.on('data', (id, d) => sendSession(id, 'pty:data', { sessionId: id, data: d }));
     shells.on('exit', (id, info) => { sendSession(id, 'pty:exit', { sessionId: id, ...info }); owners.delete(id); });
+    updater = new Updater({ app, log: logLine, enabled: () => settings.autoUpdate !== false });
+    updater.on('state', (st) => sendAll('update:state', st));
     registerIpc();
     createWindow();
+    updater.start();
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
   }).catch(err => fatal('startup', err));
   app.on('window-all-closed', () => { app.quit(); });
-  app.on('before-quit', () => { app.__quitting = true; try { shells && shells.closeAll(); sessions && sessions.closeAll(); for (const f of ftpConns.values()) f.close(); } catch (_) {} });
+  app.on('before-quit', () => { app.__quitting = true; try { shells && shells.closeAll(); sessions && sessions.closeAll(); for (const f of ftpConns.values()) f.close(); for (const e of elevated.values()) e.close(); } catch (_) {} });
 }

@@ -77,7 +77,7 @@ window.TabGroup = (() => {
       this.app.onPaneFocus && this.app.onPaneFocus(pane);
     }
     toggleMaximize() { if (this.panes.length < 2) return; this.maximized = !this.maximized; this.wrap.classList.toggle('max', this.maximized); this.fitAll(); }
-    show() { this.wrap.hidden = false; requestAnimationFrame(() => { this.fitAll(); if (this.activePane) this.activePane.focus(); }); }
+    show() { this.wrap.hidden = false; TerminalTab.redrawAll(); requestAnimationFrame(() => { this.fitAll(); if (this.activePane) this.activePane.focus(); }); }
     hide() { this.wrap.hidden = true; }
     fitAll() { for (const p of this.panes) p.fitNow(); }
 

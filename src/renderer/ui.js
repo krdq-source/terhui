@@ -73,8 +73,10 @@ window.UI = (() => {
     return ctl.promise.then(v => (v === undefined ? null : v));
   }
 
-  function toast(msg, kind = 'info', ms = 3500) {
-    const el = h('div', { class: 'toast ' + kind }, kind === 'error' || kind === 'warn' ? Icon('warning', 14) : null, h('span', null, msg));
+  /** actions: [{ label, onClick }] rendered as buttons; clicking one closes the toast */
+  function toast(msg, kind = 'info', ms = 3500, actions) {
+    const el = h('div', { class: 'toast ' + kind }, kind === 'error' || kind === 'warn' ? Icon('warning', 14) : null, h('span', null, msg),
+      actions && actions.length ? h('span', { class: 'toast-actions' }, actions.map(a => h('button', { onClick: () => { el.remove(); a.onClick(); } }, a.label))) : null);
     $('#toasts').append(el);
     setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .3s'; setTimeout(() => el.remove(), 300); }, ms);
     return el;

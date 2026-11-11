@@ -12,6 +12,20 @@ window.TerminalTab = (() => {
 
   let seq = 1;
 
+  // The WebGL renderer keeps glyphs in a texture atlas that terminals with the same font share. When one terminal
+  // clears it (font reload) or the GPU drops the texture while the window is minimised/occluded, the others keep
+  // drawing with stale glyph coordinates: garbage instead of text until something forces a full redraw (a
+  // selection did). So every terminal rebuilds its glyphs whenever a tab is shown or the window comes back.
+  const all = new Set();
+  let redrawQueued = false;
+  function redrawAll() {
+    if (redrawQueued) return;
+    redrawQueued = true;
+    requestAnimationFrame(() => { redrawQueued = false; for (const tb of all) tb.redraw(); });
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) redrawAll(); });
+  window.addEventListener('focus', redrawAll);
+
   // Whatever font the user picked, the bundled symbols font and an emoji font are appended so Nerd Font
   // icons and emoji render even when the chosen font has no glyph for them.
   const FALLBACK = ['"Symbols Nerd Font Mono"', '"Noto Color Emoji"', '"Apple Color Emoji"', '"Segoe UI Emoji"', 'monospace'];
@@ -56,6 +70,7 @@ window.TerminalTab = (() => {
       if (o.container) o.container.append(this.wrap);
       this.group = null;
       this._buildTerm();
+      all.add(this);
       fontsReady.then(() => this.refreshFont());
     }
 
@@ -114,7 +129,7 @@ window.TerminalTab = (() => {
       if (this.settings.renderer !== 'webgl') return;
       try {
         const gl = new WebglAddon.WebglAddon();
-        gl.onContextLoss(() => { try { gl.dispose(); } catch (_) {} this.webgl = null; });
+        gl.onContextLoss(() => { try { gl.dispose(); } catch (_) {} this.webgl = null; redrawAll(); });
         this.term.loadAddon(gl); this.webgl = gl;
       } catch (err) { console.warn('webgl renderer unavailable, using DOM renderer', err); this.webgl = null; }
     }
@@ -149,16 +164,21 @@ window.TerminalTab = (() => {
         const f = this.term.options.fontFamily;
         this.term.options.fontFamily = f + ' ';   // a real change makes xterm re-measure the character size
         this.term.options.fontFamily = f;
-        if (this.webgl) this.webgl.clearTextureAtlas(); else if (this.term.clearTextureAtlas) this.term.clearTextureAtlas();
       } catch (_) {}
-      this.fitNow(); try { this.term.refresh(0, this.term.rows - 1); } catch (_) {}
+      this.fitNow();
+      redrawAll();   // the atlas is shared, so the other terminals have to rebuild their glyphs too
+    }
+    /** Throw away the cached glyphs and repaint every row. */
+    redraw() {
+      try { if (this.webgl) this.webgl.clearTextureAtlas(); else if (this.term.clearTextureAtlas) this.term.clearTextureAtlas(); } catch (_) {}
+      try { this.term.refresh(0, this.term.rows - 1); } catch (_) {}
     }
     fitNow() {
       if (this.wrap.hidden || !this.wrap.isConnected || this.wrap.offsetWidth === 0) return;
       try { this.fit.fit(); } catch (_) {}
     }
 
-    show() { this.wrap.hidden = false; requestAnimationFrame(() => { this.fitNow(); this.term.focus(); }); }
+    show() { this.wrap.hidden = false; redrawAll(); requestAnimationFrame(() => { this.fitNow(); this.term.focus(); }); }
     hide() { this.wrap.hidden = true; }
     focus() { this.term.focus(); }
 
@@ -302,14 +322,15 @@ window.TerminalTab = (() => {
       if (this.status === 'connected') requestAnimationFrame(() => { this.fitNow(); this._resize(this.term.cols, this.term.rows); });
     }
     /** Drop the terminal widget but keep the session alive (it moves to another window). */
-    release() { this._ro.disconnect(); try { this.term.dispose(); } catch (_) {} this.wrap.remove(); this.sessionId = null; }
+    release() { all.delete(this); this._ro.disconnect(); try { this.term.dispose(); } catch (_) {} this.wrap.remove(); this.sessionId = null; }
 
     async close() {
       if (this.sessionId) { try { await (this.local ? window.api.pty.close(this.sessionId) : window.api.ssh.close(this.sessionId)); } catch (_) {} }
-      this._ro.disconnect();
+      all.delete(this); this._ro.disconnect();
       try { this.term.dispose(); } catch (_) {}
       this.wrap.remove();
     }
   }
+  TerminalTab.redrawAll = redrawAll;
   return TerminalTab;
 })();

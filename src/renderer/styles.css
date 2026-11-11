@@ -207,6 +207,7 @@ body.pane-dragging .pane-box { pointer-events: auto; }
 .form .row { display: flex; gap: 6px; align-items: center; }
 .form .row input, .form .row select { flex: 1; min-width: 0; }
 .form .row label { text-align: left; }
+.form .row .icon-btn { flex: 0 0 auto; }
 .form textarea { font-family: var(--mono); font-size: 11px; min-height: 64px; width: 100%; resize: vertical; }
 .form .hint { grid-column: 2; font-size: 11px; color: var(--fg2); }
 .fieldset { border: 1px solid var(--border); padding: 8px 10px; margin: 4px 0; }
@@ -291,6 +292,14 @@ body.pane-dragging .pane-box { pointer-events: auto; }
 #toasts { position: fixed; right: 12px; bottom: 30px; display: flex; flex-direction: column; gap: 4px; z-index: 200; }
 .toast { background: var(--bg2); border: 1px solid var(--border); padding: 6px 10px; max-width: 420px; font-size: 12px; user-select: text; display: flex; gap: 8px; align-items: flex-start; }
 .toast.error { color: var(--danger); } .toast.warn { color: var(--warn); }
+.toast .toast-actions { display: flex; gap: 4px; margin-left: auto; flex-shrink: 0; }
+.toast .toast-actions button { font-size: 11px; padding: 1px 8px; color: var(--fg); }
+.pane-bar .elev-badge { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 3px; font-size: 11px; font-family: var(--mono); color: var(--bg); background: var(--danger); cursor: pointer; white-space: nowrap; }
+.pane-bar .elev-badge[hidden] { display: none; }
+.pane.elevated .pane-path { border-color: var(--danger); }
+.pane-tools .icon-btn.elev.on { color: var(--danger); }
+.elev-form .elev-reason { grid-column: 1 / -1; color: var(--warn); font-size: 12px; word-break: break-word; }
+.elev-pw .elev-err { color: var(--danger); font-size: 12px; margin-bottom: 6px; }
 
 /* settings */
 .settings-body { width: min(720px, 90vw); }
@@ -344,3 +353,10 @@ body.detached .welcome table { display: none; }
 .lock-actions button { height: 30px; padding: 0 14px; }
 @keyframes lock-shake { 0%, 100% { transform: translateX(0); } 20%, 60% { transform: translateX(-5px); } 40%, 80% { transform: translateX(5px); } }
 .lock-card.shake { animation: lock-shake .3s; }
+
+/* update indicator in the status bar and its dialog */
+#st-update { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; color: var(--accent); }
+#st-update.ready { font-weight: 600; }
+#st-update:hover { text-decoration: underline; }
+.upd-body { display: flex; flex-direction: column; gap: 10px; }
+.upd-notes { max-height: 320px; overflow: auto; white-space: pre-wrap; padding: 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg2); font-size: 12px; }

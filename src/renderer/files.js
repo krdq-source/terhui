@@ -6,6 +6,7 @@ window.Files = (() => {
   const panes = [];
   let activePane = 0;
   const ftpConns = new Map(); // fsId -> {hostId, label, home}
+  const elevConns = new Map(); // fsId 'elev:…' -> {base, method, user}: a pane source running through sudo / su
   let showHidden = localStorage.getItem('terhui.showHidden') === '1';
 
   const isRemote = (fsId) => fsId !== 'local';
@@ -21,6 +22,55 @@ window.Files = (() => {
     const s = p.replace(/\/+$/, ''); const i = s.lastIndexOf('/'); return i <= 0 ? '/' : s.slice(0, i);
   };
 
+  // ---- privilege escalation (sudo / su) ----
+  const CANCEL = Symbol('cancel');
+  const baseOf = (fsId) => (elevConns.get(fsId) || {}).base || fsId;
+  const canElevate = (fsId) => (fsId === 'local' && app.platform !== 'win32') || fsId.startsWith('sftp:');
+  const cleanMsg = (e) => ((e && e.message) || String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+  const isPermErr = (e) => /permission denied|EACCES|EPERM|operation not permitted|access is denied/i.test(cleanMsg(e));
+  const fail = (e) => { if (e !== CANCEL) UI.errToast(e); };
+  const elevKey = (base) => { if (base === 'local') return 'local'; const tab = app.panes().find(x => 'sftp:' + x.sessionId === base); return 'terhui.elev.' + ((tab && (tab.hostId || tab.title)) || base); };
+
+  /** Ask how to elevate (sudo or su, target user); remembers the last choice per host. */
+  async function askElevation(base, reason) {
+    let last = {}; try { last = JSON.parse(localStorage.getItem(elevKey(base))) || {}; } catch (_) {}
+    const method = h('select', null, h('option', { value: 'sudo' }, 'sudo'), h('option', { value: 'su' }, 'su'));
+    method.value = last.method === 'su' ? 'su' : 'sudo';
+    const user = h('input', { type: 'text', value: last.user || 'root', spellcheck: 'false', style: { fontFamily: 'var(--mono)' } });
+    const hint = h('div', { class: 'hint' });
+    const upd = () => { hint.textContent = method.value === 'su' ? t('elev.hint.su', { u: user.value.trim() || 'root' }) : t('elev.hint.sudo'); };
+    method.addEventListener('change', upd); user.addEventListener('input', upd); upd();
+    const body = h('div', { class: 'form elev-form' }, reason ? h('div', { class: 'elev-reason' }, t('elev.denied', { m: reason })) : null,
+      h('label', null, t('elev.method')), method, h('label', null, t('elev.user')), user, hint);
+    const v = await UI.modal({ title: t('elev.title'), body, buttons: [{ label: t('cancel'), value: null }, { label: t(reason ? 'elev.goRetry' : 'elev.go'), primary: true, onClick: () => ({ method: method.value, user: user.value.trim() || 'root' }) }] }).promise;
+    if (!v || typeof v !== 'object') return null;
+    try { localStorage.setItem(elevKey(base), JSON.stringify(v)); } catch (_) {}
+    return v;
+  }
+  /** Elevate a base file system ('local' / 'sftp:<id>'); returns the elevated fsId or null. Passwords are asked by main when needed. */
+  async function elevateBase(base, reason) {
+    if (!canElevate(base)) return null;
+    const opts = await askElevation(base, reason); if (!opts) return null;
+    try {
+      const r = await window.api.fs.elevate(base, opts);
+      elevConns.set(r.fsId, { base: r.base, method: r.method, user: r.user });
+      refreshSources();
+      UI.toast(t('elev.done', { u: r.user }), 'ok', 2000);
+      return r.fsId;
+    } catch (e) { if (!/Cancelled/.test(cleanMsg(e))) UI.errToast(e); return null; }
+  }
+  /** Run fn(fsId); on "permission denied" offer sudo/su and run it again on the elevated file system (the pane follows). */
+  async function withElevation(pane, fsId, fn) {
+    try { return await fn(fsId); }
+    catch (e) {
+      if (!isPermErr(e) || !canElevate(fsId)) throw e;
+      const id = await elevateBase(fsId, cleanMsg(e));
+      if (!id) throw CANCEL;
+      if (pane && pane.fsId === fsId) await pane.setSource(id, pane.path);
+      return fn(id);
+    }
+  }
+
   class Pane {
     constructor(idx, el) {
       this.idx = idx; this.el = el; this.fsId = 'local'; this.label = t('files.local'); this.path = ''; this.items = []; this.selected = new Set(); this.cursor = 0;
@@ -33,19 +83,23 @@ window.Files = (() => {
       const tb = (icon, title, fn) => h('button', { class: 'icon-btn', title, onClick: fn }, Icon(icon));
       const sep = () => h('span', { class: 'sep' });
       this.btnFollow = tb('link', t('files.follow'), () => { this.follow = !this.follow; this.btnFollow.classList.toggle('on', this.follow); if (this.follow) applyFollow(this, app.activeTab()); });
-      this.btnCd = tb('terminal', t('files.cdTerm'), () => { const tab = app.activeTab(); if (!tab) return; if (this.fsId === 'sftp:' + tab.sessionId) tab.cd(this.path); else if (tab.local && this.fsId === 'local') { const sp = tab.toShellPath(this.path); if (sp) tab.cd(sp); else UI.toast(t('files.wslUnreachable'), 'warn'); } });
+      this.btnCd = tb('terminal', t('files.cdTerm'), () => { const tab = app.activeTab(); if (!tab) return; if (baseOf(this.fsId) === 'sftp:' + tab.sessionId) tab.cd(this.path); else if (tab.local && baseOf(this.fsId) === 'local') { const sp = tab.toShellPath(this.path); if (sp) tab.cd(sp); else UI.toast(t('files.wslUnreachable'), 'warn'); } });
       this.btnHidden = tb('eye', t('files.hidden') + ' (Ctrl+H)', () => { showHidden = !showHidden; localStorage.setItem('terhui.showHidden', showHidden ? '1' : '0'); panes.forEach(p => { p.btnHidden.classList.toggle('on', showHidden); p.render(); }); });
       this.btnHidden.classList.toggle('on', showHidden);
+      this.btnElev = tb('shieldUp', t('files.elevate'), () => (elevConns.has(this.fsId) ? this.unelevate() : this.elevate()));
+      this.btnElev.classList.add('elev');
+      this.badgeText = h('span');
+      this.badge = h('span', { class: 'elev-badge', hidden: true, onClick: () => this.unelevate() }, Icon('shieldUp', 12), this.badgeText);
       this.tools = h('div', { class: 'pane-tools' },
         tb('up', t('files.up') + ' (Backspace)', () => this.up()), tb('home', t('files.home'), () => this.home()), tb('refresh', t('files.refresh') + ' (F2)', () => this.load(this.path)), this.btnHidden,
         sep(), tb('folderPlus', t('files.mkdir') + ' (F7)', () => this.mkdir()), tb('filePlus', t('files.newfile'), () => this.newFile()),
-        tb('edit', t('files.rename') + ' (F6)', () => this.rename()), tb('trash', t('files.delete') + ' (F8)', () => this.remove()), tb('shield', t('files.chmod'), () => this.chmod()),
+        tb('edit', t('files.rename') + ' (F6)', () => this.rename()), tb('trash', t('files.delete') + ' (F8)', () => this.remove()), tb('shield', t('files.chmod'), () => this.chmod()), this.btnElev,
         sep(), tb(this.idx === 0 ? 'arrowDown' : 'arrowUp', t('files.copyTo') + ' (F5)', () => this.copyToOther()),
         sep(), this.btnFollow, this.btnCd,
       );
       this.list = h('div', { class: 'pane-list', tabindex: '0' });
       this.status = h('div', { class: 'pane-status' });
-      this.el.append(h('div', { class: 'pane-bar' }, this.srcSel, this.pathInput), this.tools, this.list, this.status);
+      this.el.append(h('div', { class: 'pane-bar' }, this.srcSel, this.badge, this.pathInput), this.tools, this.list, this.status);
       this.list.addEventListener('keydown', (e) => this._key(e));
       this.list.addEventListener('mousedown', () => setActive(this.idx));
       this.list.addEventListener('contextmenu', (e) => { e.preventDefault(); const tr = e.target.closest('tr[data-i]'); if (tr) { const i = +tr.dataset.i; if (!this.selected.has(this.visible[i].name)) { this.selected.clear(); this.selected.add(this.visible[i].name); } this.cursor = i; this.render(); } this.menu(e.clientX, e.clientY); });
@@ -79,6 +133,7 @@ window.Files = (() => {
       const list = [{ id: 'local', label: t('files.local') }];
       for (const tab of app.panes()) if (!tab.local && tab.sessionId && tab.status === 'connected') list.push({ id: 'sftp:' + tab.sessionId, label: 'SFTP ' + tab.title });
       for (const [id, c] of ftpConns) list.push({ id, label: 'FTP ' + c.label });
+      for (const [id, c] of elevConns) { const b = list.find(x => x.id === c.base); if (b) list.push({ id, label: `${b.label} [${c.user}]` }); }
       return list;
     }
     refreshSources() {
@@ -91,9 +146,32 @@ window.Files = (() => {
       }
       this.srcSel.value = srcs.some(s => s.id === cur) ? cur : this.fsId;
       this.btnFollow.hidden = this.btnCd.hidden = !app.activeTab();
+      this.updateElev();
     }
+    updateElev() {
+      const c = elevConns.get(this.fsId);
+      this.el.classList.toggle('elevated', !!c);
+      this.badge.hidden = !c;
+      if (c) { this.badgeText.textContent = c.user; this.badge.title = t('elev.badge', { u: c.user, m: c.method }); }
+      this.btnElev.classList.toggle('on', !!c);
+      this.btnElev.title = c ? t('files.unelevate') : t('files.elevate');
+      this.btnElev.hidden = !c && !canElevate(this.fsId);
+    }
+    async elevate(reason, path) {
+      const id = await elevateBase(baseOf(this.fsId), reason);
+      if (!id) return false;
+      await this.setSource(id, path || this.path || undefined);
+      return true;
+    }
+    async unelevate() {
+      const id = this.fsId; const c = elevConns.get(id); if (!c) return;
+      await this.setSource(c.base, this.path || undefined);
+      if (!panes.some(p => p.fsId === id)) { elevConns.delete(id); window.api.fs.unelevate(id); refreshSources(); }
+    }
+    withElevation(fn) { return withElevation(this, this.fsId, fn); }
     async setSource(fsId, startPath) {
       this.fsId = fsId; this.srcSel.value = fsId; this.label = (this.sources().find(s => s.id === fsId) || {}).label || fsId;
+      this.updateElev();
       this.btnFollow.hidden = this.btnCd.hidden = !app.activeTab();
       this.selected.clear();
       let p = startPath;
@@ -114,7 +192,12 @@ window.Files = (() => {
         this.path = r.path; this.items = r.items; this.pathInput.value = r.path;
         if (changed) { this.selected.clear(); this.cursor = 0; this.filter = ''; }
         this.render();
-      } catch (err) { UI.errToast(err); this.status.textContent = (err.message || '').replace(/^Error invoking remote method '[^']+': (Error: )?/, ''); }
+      } catch (err) {
+        const msg = cleanMsg(err);
+        if (isPermErr(err) && canElevate(this.fsId)) UI.toast(`${p}: ${msg}`, 'error', 10000, [{ label: t('elev.action'), onClick: () => this.elevate(msg, p) }]);
+        else UI.errToast(err);
+        this.status.textContent = msg;
+      }
       this.loading = false;
     }
     sortItems(items) {
@@ -192,22 +275,22 @@ window.Files = (() => {
     }
     async openFile(it) {
       if (this.fsId === 'local') { window.api.fs.openLocal(it.path); return; }
-      return editFile(this.fsId, it.path, () => this.load(this.path));
+      return editFile(this.fsId, it.path, () => this.load(this.path), this);
     }
     up() { this.load(parentOf(this.fsId, this.path)); }
     async home() { try { this.load(await window.api.fs.home(this.fsId)); } catch (e) { UI.errToast(e); } }
-    async mkdir() { const name = await UI.prompt(t('files.mkdir.prompt')); if (!name) return; try { await window.api.fs.mkdir(this.fsId, joinFor(this.fsId, this.path, name)); await this.load(this.path); this.select(name); } catch (e) { UI.errToast(e); } }
-    async newFile() { const name = await UI.prompt(t('files.newfile.prompt')); if (!name) return; try { await window.api.fs.writeFile(this.fsId, joinFor(this.fsId, this.path, name), ''); await this.load(this.path); this.select(name); } catch (e) { UI.errToast(e); } }
+    async mkdir() { const name = await UI.prompt(t('files.mkdir.prompt')); if (!name) return; try { await this.withElevation(f => window.api.fs.mkdir(f, joinFor(f, this.path, name))); await this.load(this.path); this.select(name); } catch (e) { fail(e); } }
+    async newFile() { const name = await UI.prompt(t('files.newfile.prompt')); if (!name) return; try { await this.withElevation(f => window.api.fs.writeFile(f, joinFor(f, this.path, name), '')); await this.load(this.path); this.select(name); } catch (e) { fail(e); } }
     select(name) { this.selected.clear(); this.selected.add(name); const i = this.visible.findIndex(x => x.name === name); if (i >= 0) this.cursor = i; this.render(); }
     async rename() {
       const it = this.selection()[0]; if (!it) return;
       const name = await UI.prompt(t('files.rename.prompt'), { value: it.name }); if (!name || name === it.name) return;
-      try { await window.api.fs.rename(this.fsId, it.path, joinFor(this.fsId, this.path, name)); await this.load(this.path); this.select(name); } catch (e) { UI.errToast(e); }
+      try { await this.withElevation(f => window.api.fs.rename(f, it.path, joinFor(f, this.path, name))); await this.load(this.path); this.select(name); } catch (e) { fail(e); }
     }
     async remove() {
       const sel = this.selection(); if (!sel.length) return;
       if (!await UI.confirm(t('files.delete.confirm', { n: sel.length }), { danger: true, okLabel: t('delete'), detail: sel.slice(0, 8).map(x => x.path).join('\n') + (sel.length > 8 ? '\n…' : '') })) return;
-      for (const it of sel) { try { await window.api.fs.delete(this.fsId, it.path, it.type === 'd'); } catch (e) { UI.errToast(e); } }
+      for (const it of sel) { try { await this.withElevation(f => window.api.fs.delete(f, it.path, it.type === 'd')); } catch (e) { if (e === CANCEL) break; UI.errToast(e); } }
       this.selected.clear(); await this.load(this.path);
     }
     async chmod() {
@@ -215,7 +298,7 @@ window.Files = (() => {
       const cur = (sel[0].mode || 0).toString(8).padStart(3, '0');
       const v = await UI.prompt(t('files.chmod.prompt'), { value: cur, mono: true }); if (!v) return;
       if (!/^[0-7]{3,4}$/.test(v)) { UI.toast(t('files.chmod.prompt'), 'warn'); return; }
-      for (const it of sel) { try { await window.api.fs.chmod(this.fsId, it.path, parseInt(v, 8)); } catch (e) { UI.errToast(e); } }
+      for (const it of sel) { try { await this.withElevation(f => window.api.fs.chmod(f, it.path, parseInt(v, 8))); } catch (e) { if (e === CANCEL) break; UI.errToast(e); } }
       await this.load(this.path);
     }
     async copyToOther() {
@@ -237,10 +320,10 @@ window.Files = (() => {
     }
     menu(x, y) {
       const sel = this.selection(); const one = sel.length === 1 ? sel[0] : null; const local = this.fsId === 'local';
-      const tab = app.activeTab(); const isTabSftp = tab && (this.fsId === 'sftp:' + tab.sessionId || (tab.local && this.fsId === 'local'));
+      const tab = app.activeTab(); const base = baseOf(this.fsId); const isTabSftp = tab && (base === 'sftp:' + tab.sessionId || (tab.local && base === 'local'));
       UI.ctxmenu(x, y, [
         one ? { label: t('files.view'), kbd: 'Enter', onClick: () => this.activate(one) } : null,
-        one && one.type !== 'd' ? { label: local ? 'Edit' : t('files.view'), kbd: 'F4', onClick: () => editFile(this.fsId, one.path, () => this.load(this.path)) } : null,
+        one && one.type !== 'd' ? { label: local ? 'Edit' : t('files.view'), kbd: 'F4', onClick: () => editFile(this.fsId, one.path, () => this.load(this.path), this) } : null,
         isTabSftp && one ? { label: t('files.cdTerm'), onClick: () => { const p = one.type === 'd' ? one.path : this.path; const sp = tab.local ? tab.toShellPath(p) : p; if (sp) tab.cd(sp); else UI.toast(t('files.wslUnreachable'), 'warn'); } } : null,
         { label: t('files.copyTo') + ' ' + panes[1 - this.idx].label, kbd: 'F5', onClick: () => this.copyToOther(), disabled: !sel.length },
         !local ? { label: t('files.download'), onClick: () => this.download(), disabled: !sel.length } : null,
@@ -252,6 +335,9 @@ window.Files = (() => {
         { label: t('files.rename'), kbd: 'F6', onClick: () => this.rename(), disabled: !one },
         { label: t('files.chmod'), onClick: () => this.chmod(), disabled: !sel.length || this.fsId.startsWith('ftp:') },
         { label: t('files.delete'), kbd: 'F8', onClick: () => this.remove(), disabled: !sel.length },
+        canElevate(this.fsId) || elevConns.has(this.fsId) ? '-' : null,
+        canElevate(this.fsId) ? { label: t('files.elevate'), onClick: () => this.elevate() } : null,
+        elevConns.has(this.fsId) ? { label: t('files.unelevate'), onClick: () => this.unelevate() } : null,
         '-',
         { label: t('files.copyPath'), onClick: () => { window.api.clipboard.write(sel.map(s => s.path).join('\n') || this.path); UI.toast(t('copied'), 'ok', 1500); } },
         local && one ? { label: t('files.showLocal'), onClick: () => window.api.fs.showLocal(one.path) } : null,
@@ -261,9 +347,10 @@ window.Files = (() => {
   }
 
   // ---- text editor / viewer ----
-  async function editFile(fsId, path, onSaved) {
+  async function editFile(fsId, path, onSaved, pane) {
     let r;
-    try { r = await window.api.fs.readFile(fsId, path, 2 * 1024 * 1024); } catch (e) { UI.errToast(e); return; }
+    // a permission error offers sudo/su; the editor then keeps reading and saving through the elevated file system
+    try { r = await withElevation(pane, fsId, (f) => { fsId = f; return window.api.fs.readFile(f, path, 2 * 1024 * 1024); }); } catch (e) { fail(e); return; }
     const ro = r.binary || r.truncated;
     const note = r.binary ? t('files.binary') : r.truncated ? t('files.truncated', { n: r.text.length }) : '';
     const name = path.split(/[\\/]/).pop();
@@ -276,8 +363,8 @@ window.Files = (() => {
     let cm = null; let dirty = false;
     const save = async () => {
       if (ro || !cm) return true;
-      try { await window.api.fs.writeFile(fsId, path, cm.getValue()); dirty = false; dirtyMark.hidden = true; UI.toast(t('saved'), 'ok', 1200); onSaved && onSaved(); return true; }
-      catch (e) { UI.errToast(e); return false; }
+      try { await withElevation(pane, fsId, (f) => { fsId = f; return window.api.fs.writeFile(f, path, cm.getValue()); }); dirty = false; dirtyMark.hidden = true; UI.toast(t('saved'), 'ok', 1200); onSaved && onSaved(); return true; }
+      catch (e) { fail(e); return false; }
     };
     const ctl = UI.modal({ title: h('div', { class: 'ed-head' }, h('span', { class: 'ed-path' }, path), dirtyMark, h('span', { class: 'spacer' }), posLabel, langLabel), body, cls: 'editor-modal', closeOnBack: false, buttons: [
       { label: t('close'), onClick: async () => { if (dirty && !(await UI.confirm(t('files.discard')))) return UI.KEEP_OPEN; return null; } },
@@ -301,14 +388,28 @@ window.Files = (() => {
   // ---- transfers ----
   const xfers = new Map();
   const xferCallbacks = new Map();
+  const xferMeta = new Map();   // id -> {src, dst, srcLabel, dstLabel} to retry a failed copy with elevated rights
   async function startTransfer(src, dst, srcLabel, dstLabel, onDone) {
-    try { const id = await window.api.xfer.start({ src, dst, srcLabel, dstLabel }); if (onDone) xferCallbacks.set(id, onDone); } catch (e) { UI.errToast(e); }
+    try { const id = await window.api.xfer.start({ src, dst, srcLabel, dstLabel }); xferMeta.set(id, { src, dst, srcLabel, dstLabel }); if (onDone) xferCallbacks.set(id, onDone); } catch (e) { UI.errToast(e); }
+  }
+  /** Re-run a copy that failed with "permission denied" after elevating one side (the destination first, it is the usual culprit). */
+  async function retryElevated(m, side, reason) {
+    const fsId = m[side].fsId;
+    const id = await elevateBase(fsId, reason); if (!id) return;
+    for (const p of panes) if (p.fsId === fsId) await p.setSource(id, p.path);
+    const src = side === 'src' ? { ...m.src, fsId: id } : m.src, dst = side === 'dst' ? { ...m.dst, fsId: id } : m.dst;
+    const label = (sid) => (panes[0].sources().find(x => x.id === sid) || {}).label || sid;
+    startTransfer(src, dst, label(src.fsId), label(dst.fsId), () => panes.forEach(p => { if (p.fsId === dst.fsId) p.load(p.path); }));
   }
   function onProgress(v) {
     xfers.set(v.id, v); renderTransfers();
     if (v.status === 'done' || v.status === 'error' || v.status === 'cancelled') {
       const cb = xferCallbacks.get(v.id); if (cb) { xferCallbacks.delete(v.id); cb(); }
-      if (v.status === 'error') UI.toast(`${v.srcPath}: ${v.error}`, 'error', 6000);
+      const m = xferMeta.get(v.id); xferMeta.delete(v.id);
+      if (v.status === 'error') {
+        const side = m && isPermErr(v.error) ? (canElevate(m.dst.fsId) ? 'dst' : canElevate(m.src.fsId) ? 'src' : null) : null;
+        UI.toast(`${v.srcPath}: ${v.error}`, 'error', side ? 10000 : 6000, side ? [{ label: t('elev.action'), onClick: () => retryElevated(m, side, v.error) }] : undefined);
+      }
     }
   }
   function renderTransfers() {
@@ -340,6 +441,12 @@ window.Files = (() => {
     $('#btn-files-swap').addEventListener('click', () => { const [a0, a1] = panes; const s0 = { fsId: a0.fsId, path: a0.path }, s1 = { fsId: a1.fsId, path: a1.path }; a0.setSource(s1.fsId, s1.path); a1.setSource(s0.fsId, s0.path); });
     $('#btn-xfer-clear').addEventListener('click', async () => { await window.api.xfer.clear(); for (const [id, v] of xfers) if (v.status !== 'running' && v.status !== 'queued') xfers.delete(id); renderTransfers(); });
     window.api.on('xfer:progress', onProgress);
+    window.api.on('fs:elevClosed', ({ fsId }) => {
+      const c = elevConns.get(fsId); if (!c) return;
+      elevConns.delete(fsId);
+      for (const p of panes) if (p.fsId === fsId) { if (p.sources().some(x => x.id === c.base)) { p.setSource(c.base, p.path || undefined); UI.toast(t('elev.closed'), 'warn'); } }
+      refreshSources();
+    });
     renderTransfers();
   }
   const visible = () => !$('#files').hidden;
@@ -354,7 +461,7 @@ window.Files = (() => {
     if (!tab || !tab.sessionId || tab.status !== 'connected' || !visible()) return;
     const { fsId, path } = followTarget(tab);
     console.debug('[follow] pane', p.idx, 'tab', tab.id, '→', fsId, path, '| pane was', p.fsId, p.path);
-    if (p.fsId !== fsId) await p.setSource(fsId, path || undefined);
+    if (baseOf(p.fsId) !== fsId) await p.setSource(fsId, path || undefined);   // an elevated pane of the same host stays elevated
     else if (path && path !== p.path) await p.load(path);
   }
   function syncToTab(tab, force) {
@@ -363,8 +470,8 @@ window.Files = (() => {
     if (panes.some(p => p.follow && p.idx === 1)) { syncedTab = tab.id; return; }
     if (!force && syncedTab === tab.id) return;
     syncedTab = tab.id;
-    if (tab.local) { const target = tab.fsHome(); if (panes[1].fsId !== 'local' || (target && !samePrefix(panes[1].path, tab))) panes[1].setSource('local', target || undefined); }
-    else { const fsId = 'sftp:' + tab.sessionId; if (panes[1].fsId !== fsId) panes[1].setSource(fsId); }
+    if (tab.local) { const target = tab.fsHome(); if (baseOf(panes[1].fsId) !== 'local' || (target && !samePrefix(panes[1].path, tab))) panes[1].setSource('local', target || undefined); }
+    else { const fsId = 'sftp:' + tab.sessionId; if (baseOf(panes[1].fsId) !== fsId) panes[1].setSource(fsId); }
   }
   // is the pane already inside the tab's file system (avoid resetting the user's navigation)?
   function samePrefix(p, tab) { if (!p) return false; if (tab.profile && tab.profile.wsl) return WslPath.toLinux(tab.profile.wsl, p) !== null && /^\\\\/.test(p); return true; }
@@ -380,7 +487,7 @@ window.Files = (() => {
       catch (e) { UI.errToast(e); }
       return;
     }
-    if (sessionId) { const fsId = 'sftp:' + sessionId; if (panes[1].fsId !== fsId || path) await panes[1].setSource(fsId, path); }
+    if (sessionId) { const fsId = 'sftp:' + sessionId; if (baseOf(panes[1].fsId) !== fsId) await panes[1].setSource(fsId, path); else if (path) await panes[1].load(path); }
     panes[1].list.focus(); setActive(1);
   }
   function onCwd(tab) { if (tab !== app.activeTab()) { console.debug('[follow] ignore cwd from inactive', tab.id); return; } for (const p of panes) if (p.follow) applyFollow(p, tab); }

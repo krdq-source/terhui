@@ -1,17 +1,18 @@
 'use strict';
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
-const EVENTS = new Set(['ssh:data', 'ssh:status', 'ssh:closed', 'ssh:shell-closed', 'ssh:banner', 'ssh:error', 'pty:data', 'pty:exit', 'xfer:progress', 'index:progress', 'prompt', 'window:fullscreen', 'detach:init', 'drag:hover', 'drag:leave', 'drag:drop', 'drag:export']);
+const EVENTS = new Set(['ssh:data', 'ssh:status', 'ssh:closed', 'ssh:shell-closed', 'ssh:banner', 'ssh:error', 'pty:data', 'pty:exit', 'xfer:progress', 'index:progress', 'prompt', 'window:fullscreen', 'detach:init', 'drag:hover', 'drag:leave', 'drag:drop', 'drag:export', 'fs:elevClosed', 'update:state']);
 
 const invoke = (ch) => (...args) => ipcRenderer.invoke(ch, ...args);
 
 contextBridge.exposeInMainWorld('api', {
   app: { info: invoke('app:info') },
+  update: { state: invoke('update:state'), check: invoke('update:check'), install: invoke('update:install') },
   settings: { get: invoke('settings:get'), set: invoke('settings:set') },
   quick: { status: invoke('quick:status'), enable: invoke('quick:enable'), disable: invoke('quick:disable'), unlock: invoke('quick:unlock') },
   vault: { status: invoke('vault:status'), create: invoke('vault:create'), unlock: invoke('vault:unlock'), lock: invoke('vault:lock'), changeMaster: invoke('vault:changeMaster') },
   hosts: {
-    list: invoke('hosts:list'), get: invoke('hosts:get'), save: invoke('hosts:save'), remove: invoke('hosts:remove'),
+    list: invoke('hosts:list'), get: invoke('hosts:get'), secrets: invoke('hosts:secrets'), save: invoke('hosts:save'), remove: invoke('hosts:remove'),
     importSshConfig: invoke('hosts:importSshConfig'), exportFile: invoke('hosts:exportFile'), importFile: invoke('hosts:importFile'), readKeyFile: invoke('hosts:readKeyFile'),
   },
   cache: { clear: invoke('cache:clear'), clearAll: invoke('cache:clearAll') },
@@ -25,6 +26,7 @@ contextBridge.exposeInMainWorld('api', {
     ftpConnect: invoke('fs:ftpConnect'), ftpClose: invoke('fs:ftpClose'), home: invoke('fs:home'), list: invoke('fs:list'), stat: invoke('fs:stat'),
     mkdir: invoke('fs:mkdir'), rename: invoke('fs:rename'), delete: invoke('fs:delete'), chmod: invoke('fs:chmod'),
     readFile: invoke('fs:readFile'), writeFile: invoke('fs:writeFile'), openLocal: invoke('fs:openLocal'), showLocal: invoke('fs:showLocal'),
+    elevate: invoke('fs:elevate'), unelevate: invoke('fs:unelevate'),
   },
   xfer: { start: invoke('xfer:start'), list: invoke('xfer:list'), cancel: invoke('xfer:cancel'), clear: invoke('xfer:clear') },
   index: { info: invoke('index:info'), build: invoke('index:build'), search: invoke('index:search'), cancel: invoke('index:cancel'), clear: invoke('index:clear') },

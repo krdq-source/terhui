@@ -11,7 +11,20 @@ const SFTP_BIN_CANDIDATES = [
   ...(() => { try { return fs.readdirSync('/snap').filter(n => /^core\d*$/.test(n)).flatMap(c => fs.readdirSync('/snap/' + c).map(v => `/snap/${c}/${v}/usr/lib/openssh/sftp-server`)); } catch (_) { return []; } })(),
 ];
 
-function findSftpServer() { return SFTP_BIN_CANDIDATES.find(p => { try { fs.accessSync(p, fs.constants.X_OK); return true; } catch (_) { return false; } }) || null; }
+// A snap's sftp-server is linked against the snap's own libc/libcrypto; run it through the snap's dynamic loader.
+let wrapped = null;
+function findSftpServer() {
+  const bin = SFTP_BIN_CANDIDATES.find(p => { try { fs.accessSync(p, fs.constants.X_OK); return true; } catch (_) { return false; } }) || null;
+  const m = bin && bin.match(/^(\/snap\/[^/]+\/[^/]+)\//);
+  if (!m) return bin;
+  if (wrapped && fs.existsSync(wrapped)) return wrapped;
+  const libs = ['lib/x86_64-linux-gnu', 'usr/lib/x86_64-linux-gnu', 'lib/aarch64-linux-gnu', 'usr/lib/aarch64-linux-gnu'].map(d => path.join(m[1], d)).filter(d => fs.existsSync(d));
+  const ld = ['lib64/ld-linux-x86-64.so.2', 'lib/ld-linux-aarch64.so.1'].map(f => path.join(m[1], f)).find(f => fs.existsSync(f));
+  if (!ld) return bin;
+  wrapped = path.join(os.tmpdir(), `terhui-sftp-server-${process.getuid ? process.getuid() : 0}.sh`);
+  fs.writeFileSync(wrapped, `#!/bin/sh\nexec ${ld} --library-path ${libs.join(':')} ${bin} "$@"\n`, { mode: 0o755 });
+  return wrapped;
+}
 
 function genHostKey(dir) {
   const f = path.join(dir, 'host_ed25519');
@@ -19,7 +32,7 @@ function genHostKey(dir) {
   return fs.readFileSync(f);
 }
 
-function startTestServer({ user = 'test', password = 'secret', pubKeys = [], port = 0, kbd = false } = {}) {
+function startTestServer({ user = 'test', password = 'secret', pubKeys = [], port = 0, kbd = false, execEnv = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'terhui-sshd-'));
   const hostKey = genHostKey(dir);
   const sftpBin = findSftpServer();
@@ -58,7 +71,15 @@ function startTestServer({ user = 'test', password = 'secret', pubKeys = [], por
         });
         session.on('exec', (acc, rej, info) => {
           const stream = acc();
-          const child = spawn('/bin/bash', ['-c', info.command], { env: { ...process.env, ...env } });
+          if (ptyInfo) {   // exec with a pty (raw bytes both ways, like sshd)
+            const p = require('node-pty').spawn('/bin/bash', ['-c', info.command], { name: ptyInfo.term || 'dumb', cols: ptyInfo.cols || 80, rows: ptyInfo.rows || 24, cwd: os.homedir(), env: { ...process.env, ...execEnv, ...env }, encoding: null });
+            p.onData(d => stream.write(d));
+            p.onExit(({ exitCode }) => { setTimeout(() => { stream.exit(exitCode); stream.end(); }, 20); });
+            stream.on('data', d => p.write(d));
+            stream.on('close', () => { try { p.kill(); } catch (_) {} });
+            return;
+          }
+          const child = spawn('/bin/bash', ['-c', info.command], { env: { ...process.env, ...execEnv, ...env } });
           child.stdout.on('data', d => stream.write(d));
           child.stderr.on('data', d => stream.stderr.write(d));
           stream.on('data', d => child.stdin.write(d));

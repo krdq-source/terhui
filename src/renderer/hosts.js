@@ -144,7 +144,8 @@ window.Hosts = (() => {
       hh.protocol === 'ssh' ? { label: t('menu.index'), onClick: () => app.buildIndexForHost(hh.id) } : null,
       '-',
       { label: t('menu.edit'), onClick: () => edit(hh) },
-      { label: t('menu.duplicate'), onClick: () => edit({ ...hh, id: '', name: hh.name + ' (copy)', hasPassword: false, hasPrivateKey: false, hasPassphrase: false }) },
+      { label: t('menu.duplicate'), onClick: () => edit({ ...hh, id: '', secretsFrom: hh.id, name: hh.name + ' (copy)', hasPassword: false, hasPrivateKey: false, hasPassphrase: false }) },
+      hh.hasPassword ? { label: t('menu.copyPassword'), onClick: async () => { try { const sec = await window.api.hosts.secrets(hh.id); if (sec && sec.password) { window.api.clipboard.write(sec.password); UI.toast(t('copied'), 'ok', 1500); } } catch (err) { UI.errToast(err); } } } : null,
       { label: t('menu.copyAddr'), onClick: () => { window.api.clipboard.write(`${hh.username ? hh.username + '@' : ''}${hh.host}`); UI.toast(t('copied'), 'ok', 1500); } },
       { label: t('menu.clearCache'), onClick: () => clearCache(hh) },
       '-',
@@ -173,7 +174,14 @@ window.Hosts = (() => {
     const isNew = !e.id;
     const f = {};
     const inp = (name, attrs = {}) => { f[name] = h('input', { type: 'text', value: e[name] ?? '', spellcheck: 'false', ...attrs }); return f[name]; };
-    const secret = (name, has) => { f[name] = h('input', { type: 'password', value: has ? KEEP : '', placeholder: has ? t('host.secretKept') : '' }); return f[name]; };
+    // Secrets are fetched from the unlocked vault (see below) so they can be revealed and copied, like any password manager.
+    const copyBtn = (get) => { const b = h('button', { type: 'button', class: 'icon-btn', title: t('host.copySecret'), onClick: () => { const v = get(); if (!v || v === KEEP) return; window.api.clipboard.write(v); UI.toast(t('copied'), 'ok', 1500); } }); b.append(Icon('copy')); return b; };
+    const secret = (name, has) => {
+      const input = f[name] = h('input', { type: 'password', value: has ? KEEP : '', spellcheck: 'false' });
+      const eye = h('button', { type: 'button', class: 'icon-btn', title: t('host.showSecret'), onClick: () => { const show = input.type === 'password'; input.type = show ? 'text' : 'password'; eye.classList.toggle('on', show); } });
+      eye.append(Icon('eye'));
+      return h('div', { class: 'row' }, input, eye, copyBtn(() => input.value));
+    };
     const authSel = h('select', null,
       h('option', { value: 'password' }, t('host.password')), h('option', { value: 'key' }, t('host.key')), h('option', { value: 'agent' }, t('host.agent')));
     authSel.value = e.hasPrivateKey || e.privateKeyPath ? 'key' : (e.useAgent && !e.hasPassword ? 'agent' : 'password');
@@ -187,6 +195,13 @@ window.Hosts = (() => {
     f.color = colorPicker(e.color || '');
     f.notes = h('textarea', { spellcheck: 'false' }, e.notes || '');
 
+    const secretsOf = e.id || e.secretsFrom;   // a duplicate takes the secrets of the host it was copied from
+    const secretsLoaded = secretsOf ? window.api.hosts.secrets(secretsOf).then((sec) => {
+      if (!sec) return;
+      for (const k of ['password', 'passphrase', 'privateKey']) if (f[k].value === KEEP || (!e.id && !f[k].value)) f[k].value = sec[k] || '';
+      if (!e.id && sec.privateKey) { authSel.value = 'key'; update(); }
+    }).catch(UI.errToast) : Promise.resolve();
+
     const sshOnly = [], ftpOnly = [], keyOnly = [], pwOnly = [];
     const row = (label, el, opts = {}) => { const l = h('label', null, label); const wrap = el.tagName === 'DIV' ? el : h('div', { class: 'row' }, el); (opts.list || []).forEach(a => a.push(l, wrap)); return [l, wrap]; };
     const form = h('div', { class: 'form' },
@@ -197,7 +212,7 @@ window.Hosts = (() => {
       ...row(t('host.user'), inp('username')),
       ...row(t('host.auth'), authSel, { list: [sshOnly] }),
       ...row(t('host.password'), secret('password', e.hasPassword)),
-      ...row(t('host.key'), h('div', { class: 'row' }, f.privateKey, keyFileBtn), { list: [keyOnly] }),
+      ...row(t('host.key'), h('div', { class: 'row' }, f.privateKey, keyFileBtn, copyBtn(() => f.privateKey.value)), { list: [keyOnly] }),
       ...row(t('host.keypath'), inp('privateKeyPath', { placeholder: '~/.ssh/id_ed25519' }), { list: [keyOnly] }),
       ...row(t('host.passphrase'), secret('passphrase', e.hasPassphrase), { list: [keyOnly] }),
       ...row(t('host.agent'), f.useAgent, { list: [sshOnly] }),
@@ -226,6 +241,7 @@ window.Hosts = (() => {
       { label: t('save'), primary: true, onClick: async () => { const saved = await save(); return saved ? saved : UI.KEEP_OPEN; } },
     ] });
     async function save() {
+      await secretsLoaded;
       const ssh = f.protocol.value === 'ssh'; const a = authSel.value;
       if (!f.host.value.trim() || (ssh && !f.username.value.trim())) { UI.toast(t('host.required'), 'warn'); return null; }
       const out = {

@@ -305,6 +305,12 @@ window.App = (() => {
       UI.modal({ title: payload.name || t('kbd.title'), body, closeOnBack: false, buttons: [{ label: t('cancel'), value: null }, { label: t('ok'), primary: true, onClick: () => inputs.map(i => i.value) }] }).promise.then(v => answer(Array.isArray(v) ? v : null));
     } else if (kind === 'password') {
       UI.prompt(t('password.title', { u: payload.username, h: payload.host }), { password: true }).then(v => answer(v));
+    } else if (kind === 'elevate') {   // sudo / su asks for a password while a file pane is being elevated
+      const input = h('input', { type: 'password', autofocus: true, style: { width: '100%' }, spellcheck: 'false' });
+      const body = h('div', { class: 'elev-pw' }, payload.error ? h('div', { class: 'elev-err' }, payload.error) : null,
+        h('div', { style: { marginBottom: '8px' } }, t(payload.method === 'su' ? 'elev.pw.su' : 'elev.pw.sudo', { u: payload.passwordOf, h: payload.host })), input);
+      UI.modal({ title: t('elev.pw.title', { m: payload.method === 'su' ? 'su ' + payload.user : 'sudo -u ' + payload.user }), body, closeOnBack: false,
+        buttons: [{ label: t('cancel'), value: null }, { label: t('ok'), primary: true, onClick: () => input.value }] }).promise.then(v => answer(typeof v === 'string' ? v : null));
     } else answer(null);
   });
 
@@ -467,6 +473,7 @@ window.App = (() => {
       ...(app.platform === 'darwin' ? [] : [L('settings.ctrlW'), chk('ctrlWClosesTab')]),
       L('host.localDir'), text('localDir'),
       L('settings.shellIntegration'), chk('shellIntegration'),
+      L('upd.settings'), updateSettingsRow(chk('autoUpdate')),
       L('settings.windowFrame'), h('div', { class: 'row' }, sel('windowFrame', [['integrated', t('settings.windowFrame.integrated')], ['native', t('settings.windowFrame.native')]], () => { dirty.windowFrame = f.windowFrame.value; app.settings.windowFrame = f.windowFrame.value; }), h('button', { onClick: () => { window.api.settings.set({ ...dirty }); window.api.window.relaunch(); } }, t('settings.restart'))),
       ...(app.platform === 'win32' ? [L('settings.winMaterial'), sel('winMaterial', [['none', t('settings.winMaterial.none')], ['mica', 'Mica'], ['acrylic', 'Acrylic'], ['tabbed', 'Mica Alt (tabbed)']], () => { dirty.winMaterial = f.winMaterial.value; app.settings.winMaterial = f.winMaterial.value; })] : []),
       h('div', { class: 'hint' }, t('settings.windowFrame.hint')),
@@ -502,8 +509,69 @@ window.App = (() => {
       { label: t('cancel'), onClick: () => { const revert = {}; for (const k of Object.keys(dirty)) revert[k] = snapshot[k]; applySettings(revert, { persist: false }); return null; } },
       { label: t('apply'), primary: true, onClick: () => { window.api.settings.set({ ...dirty }); dirty = {}; return true; } },
     ] });
-    settingsCtl.promise.then(() => { settingsCtl = null; });
+    settingsCtl.promise.then(() => { settingsCtl = null; renderUpdateSettings = null; });
   }
+
+  // ---------- updates ----------
+  // main checks GitHub releases; NSIS / AppImage / deb builds download in the background, the rest only link to the release
+  app.update = { state: 'off' };
+  const updBusy = (st) => st.state === 'checking' || st.state === 'downloading';
+  function updateLabel(st) {
+    if (st.state === 'downloading') return t('upd.downloading', { v: st.version, p: st.percent || 0 });
+    if (st.state === 'ready') return t('upd.ready', { v: st.version });
+    if (st.state === 'available') return t('upd.available', { v: st.version });
+    return '';
+  }
+  function setUpdateState(st) {
+    const prev = app.update;
+    app.update = st;
+    const el = $('#st-update');
+    el.hidden = !['downloading', 'ready', 'available'].includes(st.state);
+    el.textContent = '';
+    el.append(Icon(st.state === 'ready' ? 'arrowUp' : 'download', 12), ' ' + updateLabel(st));
+    el.classList.toggle('ready', st.state === 'ready');
+    // say it once per version, not on every periodic check
+    if (!app.detached && (st.state === 'ready' || st.state === 'available') && (prev.state !== st.state || prev.version !== st.version))
+      UI.toast(updateLabel(st), 'ok', 10000, [{ label: t('upd.details'), onClick: openUpdate }]);
+    if (renderUpdateSettings) renderUpdateSettings(st);
+  }
+  let renderUpdateSettings = null;   // set while the settings dialog is open
+  async function installUpdate() {
+    const n = app.panes().length;
+    if (n && !(await UI.confirm(t('upd.confirm', { n }), { okLabel: t('upd.restart') }))) return;
+    try { await window.api.update.install(); } catch (e) { UI.errToast(e); }
+  }
+  function openUpdate() {
+    const st = app.update;
+    if (!['ready', 'available', 'downloading'].includes(st.state)) return;
+    const notes = h('div', { class: 'upd-notes' }, st.notes || t('upd.noNotes'));
+    const body = h('div', { class: 'upd-body' },
+      h('div', null, t('upd.versions', { cur: st.current, v: st.version })),
+      st.state === 'available' ? h('div', { class: 'hint' }, t('upd.manual')) : null,
+      st.state === 'downloading' ? h('div', { class: 'hint' }, t('upd.downloading', { v: st.version, p: st.percent || 0 })) : null,
+      notes);
+    const buttons = [{ label: t('upd.later'), value: null }];
+    if (st.url) buttons.push({ label: t('upd.openPage'), onClick: () => { window.api.shell.openExternal(st.url); return null; } });
+    if (st.state === 'ready') buttons.push({ label: t('upd.restart'), primary: true, onClick: () => { installUpdate(); return null; } });
+    UI.modal({ title: t('upd.title', { v: st.version }), body, width: '560px', buttons });
+  }
+  // Settings > General: auto-check toggle, current version, manual check and its outcome
+  function updateSettingsRow(autoChk) {
+    const status = h('span', { class: 'hint', style: { gridColumn: 'auto' } });
+    const btn = h('button', { onClick: async () => { try { await window.api.update.check(); } catch (e) { UI.errToast(e); } } }, t('upd.check'));
+    const render = (st) => {
+      btn.disabled = st.state === 'off' || updBusy(st) || st.state === 'ready';
+      status.textContent = st.state === 'off' ? t('upd.off', { cur: app.info.version })
+        : st.state === 'checking' ? t('upd.checking')
+        : st.state === 'none' ? t('upd.latest', { cur: st.current })
+        : st.state === 'error' ? t('upd.error', { e: st.error })
+        : updateLabel(st) || t('upd.current', { cur: st.current });
+    };
+    render(app.update);
+    renderUpdateSettings = render;
+    return h('div', { class: 'row' }, autoChk, h('span', null, t('upd.auto')), btn, status);
+  }
+  window.api.on('update:state', setUpdateState);
 
   // ---------- vault ----------
   async function vaultFlow() {
@@ -684,6 +752,8 @@ window.App = (() => {
     $('#btn-files').addEventListener('click', () => Files.toggle());
     $('#btn-settings').addEventListener('click', openSettings);
     $('#btn-lock').addEventListener('click', lock);
+    $('#st-update').addEventListener('click', openUpdate);
+    try { setUpdateState(await window.api.update.state()); } catch (_) {}
     window.addEventListener('resize', () => app.fitActive());
     app.ready = true;   // tabs from other windows can be adopted from here on, even while the lock screen is up
     if (app.detached) { try { await Hosts.refresh(); } catch (_) {} }   // vault is already open in main; no lock screen here

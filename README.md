@@ -8,9 +8,24 @@ and a remote directory index for instant `cd`. Built on Electron, [xterm.js](htt
 npm install        # deps; postinstall rebuilds node-pty / cpu-features for Electron
 npm start          # run
 npm test           # backend tests under Electron's Node (in-process SSH server)
-npm run dist:linux # AppImage + deb   (dist:win → Setup installer + portable exe, dist:mac → dmg)
-                   # release assets: the Setup/portable exe, the dmg, the AppImage/deb; skip *.blockmap, latest*.yml, *-unpacked/
+npm run dist:linux # AppImage + deb   (dist:win → Setup installer + portable exe, dist:mac → dmg), local only
 ```
+
+## Releases and updates
+
+Installed copies check [krdq-source/terhui-releases](https://github.com/krdq-source/terhui-releases) on start and every
+4 hours (Settings → General → Updates). The Windows installer, AppImage and deb download the update in the background
+and install it on "Restart and update" or on the next quit; the deb asks for the admin password (pkexec). The portable
+exe and the unsigned macOS app only show that a new version exists and link to its release page.
+
+1. Bump `version` in package.json.
+2. On each OS you ship: `npm run release:linux` / `release:win` / `release:mac`. This builds and uploads everything,
+   including `latest*.yml` and `*.blockmap` (the updater needs them), into the draft release `v<version>`.
+3. `npm run release:publish [notes.md]` makes the draft public. Clients never see a half-uploaded draft.
+
+The scripts take a token from `GH_TOKEN` or from `gh auth token`; it needs Contents read & write on terhui-releases.
+To try an update without publishing, serve a `dist` folder over HTTP and start a packaged build with
+`TERHUI_UPDATE_URL=http://host:port/` (it then reads `latest*.yml` from there).
 
 ## Features
 
@@ -67,6 +82,17 @@ npm run dist:linux # AppImage + deb   (dist:win → Setup installer + portable e
   mkdir (F7), new file, rename (F6), delete (F8), chmod, hidden files, type-to-filter, sort, drag & drop
   (between panes and from the OS), built-in code editor (CodeMirror: syntax highlighting for ~100 languages by file name, line numbers, bracket matching, colours follow the terminal scheme, Ctrl+S saves), `cd` the terminal to the current folder,
   "follow terminal" mirrors the cwd of whichever pane is active (OSC 7 from shell integration), across panes and tabs.
+- Elevated rights (sudo / su): when an operation fails with "permission denied" (listing, mkdir, new file, rename, delete,
+  chmod, saving in the editor, a copy), the app offers to elevate the pane and retries the operation. It can also be done
+  up front with the shield button in the pane toolbar or "Elevate rights (sudo / su)…" in the context menu. Pick sudo or su
+  and the target user (root by default). A second `sftp-server` is started through `sudo -u <user>` or `su <user>`
+  on a pty of the same SSH connection (locally on Linux/macOS through a pty as well), so the elevated pane is a full
+  SFTP pane: browse, edit, copy both ways, chmod, delete. The password is asked only when sudo/su prompts for it;
+  for sudo on an SSH host the login password of the session is tried first. Passwords that worked are kept in memory
+  for the session and forgotten when the session closes or the vault is locked. The elevated pane shows a red badge
+  with the user; click it to drop back to normal rights. Needs `sftp-server` on the host (OpenSSH, found in the usual
+  libexec paths or via the `Subsystem sftp` line of sshd_config); `TERHUI_SFTP_SERVER=/path` overrides it for the local pane.
+  Not available for FTP or for the local pane on Windows.
 
 **Directory index (Ctrl+P)**
 - Builds a list of all directories (optionally files) on the host with one `find` over the SSH session
@@ -105,7 +131,7 @@ load average, uptime) via one `/proc` read over SSH (sysctl/vm_stat on macOS hos
 ## Layout
 
 ```
-src/main/      Electron main: vault.js, ssh-manager.js, fs-backends.js (local/sftp/ftp + transfers), indexer.js, main.js (IPC)
+src/main/      Electron main: vault.js, ssh-manager.js, fs-backends.js (local/sftp/ftp + transfers), elevate.js (sudo/su panes), indexer.js, main.js (IPC)
 src/preload/   contextBridge API (sandboxed renderer, no Node access)
 src/renderer/  UI: app.js, terminal.js (xterm), hosts.js, files.js, jump.js, themes.js, i18n.js (en/ru), ui.js
 test/          node:test suite + in-process SSH server (ssh2 server + node-pty + OpenSSH sftp-server)

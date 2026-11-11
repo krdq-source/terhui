@@ -1,6 +1,6 @@
 {
   "name": "terhui",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "terhui",
   "author": "krdq",
   "main": "src/main/main.js",
@@ -11,6 +11,10 @@
     "dist:linux": "electron-builder --linux AppImage deb",
     "dist:win": "electron-builder --win nsis portable",
     "dist:mac": "electron-builder --mac dmg",
+    "release:linux": "node scripts/release.js build linux",
+    "release:win": "node scripts/release.js build win",
+    "release:mac": "node scripts/release.js build mac",
+    "release:publish": "node scripts/release.js publish",
     "postinstall": "node scripts/postinstall.js"
   },
   "license": "MIT",
@@ -22,6 +26,14 @@
     "directories": {
       "output": "dist"
     },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "krdq-source",
+        "repo": "terhui-releases",
+        "releaseType": "draft"
+      }
+    ],
     "files": [
       "src/**/*",
       "assets/**/*",
@@ -46,6 +58,7 @@
         "deb"
       ],
       "category": "Network",
+      "maintainer": "krdq",
       "icon": "assets/icon.png",
       "desktop": {
         "entry": {
@@ -91,6 +104,7 @@
     "@xterm/xterm": "^5.5.0",
     "basic-ftp": "^5.3.1",
     "codemirror": "^5.65.21",
+    "electron-updater": "6.8.10",
     "node-pty": "^1.1.0",
     "ssh2": "^1.17.0"
   },
