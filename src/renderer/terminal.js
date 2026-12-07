@@ -89,7 +89,7 @@ window.TerminalTab = (() => {
         scrollback: s.scrollback || 10000,
         cursorStyle: s.cursorStyle || 'block', cursorBlink: !!s.cursorBlink,
         allowTransparency: needsTransparency(s), macOptionIsMeta: true, drawBoldTextInBrightColors: true, minimumContrastRatio: 1,
-        rightClickSelectsWord: false, windowsMode: false, convertEol: false, scrollOnUserInput: true,
+        rightClickSelectsWord: false, convertEol: false, scrollOnUserInput: true,
         windowOptions: { getWinSizePixels: true, getCellSizePixels: true, getWinSizeChars: true },
         // OSC 8 hyperlinks (Claude Code, ls --hyperlink, gcc…): without this xterm falls back to a window.confirm() prompt
         linkHandler: { activate: (ev, uri) => openLink(ev, uri), allowNonHttpProtocols: false },
