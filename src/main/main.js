@@ -32,6 +32,21 @@ function fatal(where, err) {
 process.on('uncaughtException', (err) => fatal('uncaughtException', err));
 process.on('unhandledRejection', (err) => fatal('unhandledRejection', err));
 
+// Reveal a local file/folder selected in the OS file manager. On Windows explorer.exe /select is more reliable than
+// shell.showItemInFolder (which silently does nothing for some UNC/\\wsl.localhost paths).
+function showInFileManager(p) {
+  p = String(p || ''); if (!p) return false;
+  if (process.platform === 'win32') {
+    const { spawn } = require('child_process');
+    let win = p.replace(/\//g, '\\');
+    if (!/^[A-Za-z]:\\$/.test(win)) win = win.replace(/\\+$/, '');
+    spawn('explorer.exe', [`/select,"${win}"`], { windowsVerbatimArguments: true, detached: true, stdio: 'ignore' }).on('error', () => shell.showItemInFolder(p)).unref();
+    return true;
+  }
+  shell.showItemInFolder(p);
+  return true;
+}
+
 const DEFAULT_SETTINGS = {
   locale: 'en', fontFamily: '"JetBrainsMono Nerd Font Mono", "CaskaydiaCove Nerd Font Mono", "CaskaydiaCove NF", "FiraCode Nerd Font Mono", "MesloLGS NF", "Hack Nerd Font Mono", "JetBrains Mono", "Cascadia Mono", "Fira Code", "DejaVu Sans Mono", "Noto Sans Mono", "Symbols Nerd Font Mono", "Noto Color Emoji", monospace',
   fontSize: 14, lineHeight: 1.15, theme: 'Midnight', scrollback: 10000, cursorStyle: 'bar', cursorBlink: true,
@@ -403,7 +418,7 @@ function registerIpc() {
   handle('fs:elevate', (base, opts) => elevateFS(base, opts || {}));
   handle('fs:unelevate', (fsId) => { const e = elevated.get(fsId); if (e) { elevated.delete(fsId); e.close(); } return true; });
   handle('fs:openLocal', (p) => shell.openPath(p));
-  handle('fs:showLocal', (p) => { shell.showItemInFolder(p); return true; });
+  handle('fs:showLocal', (p) => showInFileManager(p));
 
   // transfers
   handle('xfer:start', ({ src, dst, srcLabel, dstLabel }) => transfers.start({ srcFS: resolveFS(src.fsId), srcPath: src.path, dstFS: resolveFS(dst.fsId), dstPath: dst.path, srcLabel, dstLabel }));
@@ -522,7 +537,7 @@ function registerIpc() {
   });
   handle('clipboard:read', () => clipboard.readText());
   handle('clipboard:write', (t) => { clipboard.writeText(String(t)); return true; });
-  handle('shell:openExternal', (url) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); return true; });
+  handle('shell:openExternal', async (url) => { if (!/^https?:\/\//i.test(url)) return false; await shell.openExternal(url); return true; });
   handle('window:setTitle', function (t) { const w = BrowserWindow.fromWebContents(this.sender); if (w) w.setTitle(t); return true; });
   // tear-off windows
   handle('window:detach', function ({ payload, x, y, width, height }) { createDetachedWindow({ x, y, width, height }, payload); return true; });

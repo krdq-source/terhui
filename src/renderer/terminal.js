@@ -75,6 +75,12 @@ window.TerminalTab = (() => {
     }
 
     _buildTerm() {
+      // Ctrl/Cmd+click opens a link straight away; a plain click is left for selecting text
+      const openLink = (ev, uri) => {
+        if (!(ev && (ev.ctrlKey || ev.metaKey))) return;
+        if (ev.preventDefault) ev.preventDefault();
+        if (/^https?:\/\//i.test(uri)) window.api.shell.openExternal(uri);
+      };
       const s = this.settings;
       const term = new Terminal({
         allowProposedApi: true,
@@ -85,6 +91,8 @@ window.TerminalTab = (() => {
         allowTransparency: needsTransparency(s), macOptionIsMeta: true, drawBoldTextInBrightColors: true, minimumContrastRatio: 1,
         rightClickSelectsWord: false, windowsMode: false, convertEol: false, scrollOnUserInput: true,
         windowOptions: { getWinSizePixels: true, getCellSizePixels: true, getWinSizeChars: true },
+        // OSC 8 hyperlinks (Claude Code, ls --hyperlink, gcc…): without this xterm falls back to a window.confirm() prompt
+        linkHandler: { activate: (ev, uri) => openLink(ev, uri), allowNonHttpProtocols: false },
         // "*" so every printable Unicode scalar goes straight through; wide/emoji handled by unicode11
       });
       this.term = term;
@@ -92,7 +100,7 @@ window.TerminalTab = (() => {
       this.search = new SearchAddon.SearchAddon(); term.loadAddon(this.search);
       this.serializer = new SerializeAddon.SerializeAddon(); term.loadAddon(this.serializer);
       this.unicode = new Unicode11Addon.Unicode11Addon(); term.loadAddon(this.unicode); term.unicode.activeVersion = '11';
-      term.loadAddon(new WebLinksAddon.WebLinksAddon((ev, uri) => { if (ev.ctrlKey || ev.metaKey || true) window.api.shell.openExternal(uri); }));
+      term.loadAddon(new WebLinksAddon.WebLinksAddon((ev, uri) => openLink(ev, uri)));
       term.open(this.wrap);
       this._loadRenderer();
       // OSC 7 (cwd) and title tracking → file panel "follow terminal"

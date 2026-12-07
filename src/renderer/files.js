@@ -324,6 +324,7 @@ window.Files = (() => {
       UI.ctxmenu(x, y, [
         one ? { label: t('files.view'), kbd: 'Enter', onClick: () => this.activate(one) } : null,
         one && one.type !== 'd' ? { label: local ? 'Edit' : t('files.view'), kbd: 'F4', onClick: () => editFile(this.fsId, one.path, () => this.load(this.path), this) } : null,
+        local ? { label: t(app.platform === 'win32' ? 'files.showExplorer' : 'files.showLocal'), onClick: () => window.api.fs.showLocal(sel.length ? sel[0].path : this.path) } : null,
         isTabSftp && one ? { label: t('files.cdTerm'), onClick: () => { const p = one.type === 'd' ? one.path : this.path; const sp = tab.local ? tab.toShellPath(p) : p; if (sp) tab.cd(sp); else UI.toast(t('files.wslUnreachable'), 'warn'); } } : null,
         { label: t('files.copyTo') + ' ' + panes[1 - this.idx].label, kbd: 'F5', onClick: () => this.copyToOther(), disabled: !sel.length },
         !local ? { label: t('files.download'), onClick: () => this.download(), disabled: !sel.length } : null,
@@ -340,7 +341,6 @@ window.Files = (() => {
         elevConns.has(this.fsId) ? { label: t('files.unelevate'), onClick: () => this.unelevate() } : null,
         '-',
         { label: t('files.copyPath'), onClick: () => { window.api.clipboard.write(sel.map(s => s.path).join('\n') || this.path); UI.toast(t('copied'), 'ok', 1500); } },
-        local && one ? { label: t('files.showLocal'), onClick: () => window.api.fs.showLocal(one.path) } : null,
         { label: t('files.refresh'), kbd: 'F2', onClick: () => this.load(this.path) },
       ]);
     }
