@@ -104,6 +104,7 @@ window.TerminalTab = (() => {
         // "*" so every printable Unicode scalar goes straight through; wide/emoji handled by unicode11
       });
       this.term = term;
+      this._paintBg();
       this.fit = new FitAddon.FitAddon(); term.loadAddon(this.fit);
       this.search = new SearchAddon.SearchAddon(); term.loadAddon(this.search);
       this.serializer = new SerializeAddon.SerializeAddon(); term.loadAddon(this.serializer);
@@ -203,11 +204,15 @@ window.TerminalTab = (() => {
       const t = this.term;
       t.options.fontFamily = fontStack(s.fontFamily); t.options.fontSize = s.fontSize; t.options.lineHeight = s.lineHeight || 1.1;
       if (t.options.allowTransparency !== needsTransparency(s)) t.options.allowTransparency = needsTransparency(s);
-      t.options.theme = themeFor(s); t.options.scrollback = s.scrollback; t.options.cursorStyle = s.cursorStyle; t.options.cursorBlink = !!s.cursorBlink;
+      t.options.theme = themeFor(s); this._paintBg(); t.options.scrollback = s.scrollback; t.options.cursorStyle = s.cursorStyle; t.options.cursorBlink = !!s.cursorBlink;
       this.wrap.style.setProperty('--term-pad', (s.termPadding == null ? 10 : s.termPadding) + 'px');
       if ((s.renderer === 'webgl') !== !!this.webgl) { if (this.webgl) { this.webgl.dispose(); this.webgl = null; } else this._loadRenderer(); }
       this.fitNow();
     }
+
+    // xterm 6 paints the theme background only inside the padding (on .xterm-scrollable-element) and leaves its
+    // .xterm-viewport black, so the padding showed as a black frame. The background now lives on .xterm itself.
+    _paintBg() { this.wrap.style.setProperty('--term-bg', this.term.options.theme.background || '#000'); }
 
     _setStatus(st, detail) { this.status = st; this.cb.onStatus && this.cb.onStatus(this, st, detail); }
     _setCwd(p) { if (p !== this.cwd) { this.cwd = p; this.cb.onCwd && this.cb.onCwd(this, p); } }

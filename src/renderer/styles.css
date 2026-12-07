@@ -138,7 +138,8 @@ body.pane-dragging .pane-box { pointer-events: auto; }
 .term-wrap { position: relative; flex: 1 1 0%; min-width: 0; min-height: 0; overflow: hidden; }
 .term-wrap[hidden] { display: none; }
 /* padding lives on .xterm so FitAddon subtracts it when computing rows/cols */
-.term-wrap .xterm { height: 100%; padding: var(--term-pad, 10px); }
+.term-wrap .xterm { height: 100%; padding: var(--term-pad, 10px); background: var(--term-bg, transparent); }
+.term-wrap .xterm .xterm-viewport, .term-wrap .xterm .xterm-scrollable-element { background-color: transparent !important; }
 .welcome { position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center; color: var(--fg2); }
 .welcome table { border-collapse: collapse; font-size: 12px; }
 .welcome td { padding: 2px 10px; }
