@@ -360,3 +360,39 @@ body.detached .welcome table { display: none; }
 #st-update:hover { text-decoration: underline; }
 .upd-body { display: flex; flex-direction: column; gap: 10px; }
 .upd-notes { max-height: 320px; overflow: auto; white-space: pre-wrap; padding: 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg2); font-size: 12px; }
+
+/* serial ports: sidebar rows */
+.host-group .grp-btn { margin-left: auto; width: 20px; height: 18px; min-height: 0; visibility: hidden; }
+.host-group:hover .grp-btn { visibility: visible; }
+.host.serial.offline .h-name, .host.serial.offline .h-sub { opacity: .5; }
+.host.serial.none { color: var(--fg2); opacity: .7; pointer-events: none; }
+/* serial ports: the toolbar under a serial pane */
+.serial-bar { container-type: inline-size; overflow: hidden; display: flex; flex-wrap: nowrap; align-items: center; gap: 2px; min-height: 24px; padding: 2px 6px; flex-shrink: 0; background: var(--bg2); border-top: 1px solid var(--border); color: var(--fg2); font: 10.5px/1 var(--mono); user-select: none; position: relative; z-index: 1; }
+.serial-bar .sb-chip { height: 18px; min-height: 0; padding: 0 6px; gap: 4px; font: inherit; color: inherit; background: transparent; border-color: transparent; white-space: nowrap; }
+.serial-bar .sb-chip:hover { background: var(--hover); border-color: var(--border); color: var(--fg); }
+.serial-bar .sb-chip.on { background: var(--sel); border-color: var(--border); color: var(--fg); }
+.serial-bar .sb-chip:disabled { opacity: .4; pointer-events: none; }
+.serial-bar .sb-chip.conn { color: var(--fg); font-weight: 600; }
+.serial-bar .sb-chip.baud .icon { opacity: .7; }
+.serial-bar .sb-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg2); flex-shrink: 0; }
+.serial-bar .conn.open .sb-dot { background: var(--accent2); }
+.serial-bar .conn.wait .sb-dot { background: var(--warn); animation: sb-pulse 1.1s ease-in-out infinite; }
+.serial-bar .log .sb-dot { width: 6px; height: 6px; }
+.serial-bar .log.on { color: var(--danger); } .serial-bar .log.on .sb-dot { background: var(--danger); animation: sb-pulse 1.4s ease-in-out infinite; }
+.serial-bar .sb-leds { display: inline-flex; align-items: center; } .serial-bar .sb-leds[hidden] { display: none; }
+.serial-bar .sb-led { display: inline-flex; align-items: center; gap: 4px; padding: 0 5px; opacity: .55; }
+.serial-bar .sb-led::before { content: ''; width: 6px; height: 6px; border-radius: 50%; border: 1px solid currentColor; }
+.serial-bar .sb-led.on { opacity: 1; color: var(--fg); } .serial-bar .sb-led.on::before { background: var(--accent2); border-color: var(--accent2); }
+.serial-bar .sb-sep { width: 1px; height: 12px; background: var(--border); margin: 0 4px; }
+.serial-bar .sb-io { padding: 0 4px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.serial-bar .sb-io b { font-weight: normal; color: var(--fg); transition: color .2s; }
+.serial-bar .sb-io.act b.rx { color: var(--accent2); transition: none; }
+.serial-bar .icon-btn { width: 20px; height: 18px; }
+@keyframes sb-pulse { 50% { opacity: .25; } }
+.serial-form .row > label.row { flex: 0 0 auto; color: var(--fg); }
+.serial-form .fp { font-family: var(--mono); user-select: text; }
+/* narrow panes: drop the least important controls instead of wrapping (everything is still in the settings dialog) */
+@container (max-width: 610px) { .serial-bar .sb-leds, .serial-bar .echo, .serial-bar .clear { display: none; } }
+@container (max-width: 520px) { .serial-bar .sb-io, .serial-bar .io-sep { display: none; } }
+@container (max-width: 400px) { .serial-bar .hex, .serial-bar .ts, .serial-bar .brk { display: none; } }
+@container (max-width: 300px) { .serial-bar .line, .serial-bar .sb-sep, .serial-bar .frame { display: none; } }

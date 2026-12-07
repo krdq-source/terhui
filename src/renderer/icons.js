@@ -44,6 +44,7 @@ window.Icon = (() => {
     hello: 'M8 2a6 6 0 1 1 0 12A6 6 0 0 1 8 2zM5.5 6.5h.5M10 6.5h.5M5 9.5c1.5 1.8 4.5 1.8 6 0',
     splitH: 'M2 3h12v10H2zM8 3v10',
     splitV: 'M2 3h12v10H2zM2 8h12',
+    plug: 'M6 1.5v3.5M10 1.5v3.5M4 5h8v2.5a4 4 0 0 1-8 0zM8 11.5v3',
     maximize: 'M2.5 2.5h11v11h-11zM5 5h6v6H5z',
   };
   const svg = (name, size = 16) => {

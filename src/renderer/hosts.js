@@ -25,6 +25,8 @@ window.Hosts = (() => {
     $('#quick-connect').addEventListener('keydown', (e) => {
       if (e.key !== 'Enter') return;
       const v = e.target.value.trim(); if (!v) return;
+      const sp = Serial.parseQuick(v);   // COM3, /dev/ttyUSB0 9600
+      if (sp) { e.target.value = ''; Serial.open(sp.path, { patch: sp.baudRate ? { baudRate: sp.baudRate } : null }); return; }
       const m = v.match(/^(?:([^@]+)@)?([^:\s]+|\[[^\]]+\])(?::(\d+))?$/);
       if (!m) { UI.toast(t('quick.bad'), 'warn'); return; }
       e.target.value = '';
@@ -38,6 +40,8 @@ window.Hosts = (() => {
 
   const byId = (id) => hosts.find(x => x.id === id);
   async function refresh() { try { hosts = await window.api.hosts.list(); } catch (_) { hosts = []; } render(); }
+  /** Select a row that is not a vault host (serial port …): key is what connectSelected() gets. */
+  function selectRow(key, row) { selectedId = key; UI.$$('.host', $('#host-list')).forEach(el => el.classList.toggle('selected', el === row)); }
   function select(id) { selectedId = id; UI.$$('.host', $('#host-list')).forEach(el => el.classList.toggle('selected', el.dataset.id === id)); }
 
   function render() {
@@ -45,6 +49,7 @@ window.Hosts = (() => {
     const q = $('#host-filter').value.trim().toLowerCase();
     const filtered = hosts.filter(hh => !q || [hh.name, hh.host, hh.username, hh.group, hh.notes].join(' ').toLowerCase().includes(q));
     renderLocal(list, q);
+    Serial.renderGroup(list, q);
     if (!filtered.length) { list.append(h('div', { class: 'empty' }, hosts.length ? '—' : t('hosts.empty'))); return; }
     const groups = new Map();
     for (const hh of filtered) { const g = hh.group || ''; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(hh); }
@@ -255,5 +260,5 @@ window.Hosts = (() => {
     return ctl.promise;
   }
 
-  return { init, refresh, edit, render, byId, editProfile, get list() { return hosts; }, get selectedId() { return selectedId; }, connectSelected: () => { if (String(selectedId).startsWith('local:')) { const p = (app.profiles || []).find(x => 'local:' + x.id === selectedId); if (p) app.openTerminal({ profile: p }); return; } const hh = byId(selectedId); if (hh) connect(hh); } };
+  return { init, refresh, edit, render, byId, editProfile, selectRow, colorPicker, get list() { return hosts; }, get selectedId() { return selectedId; }, connectSelected: () => { if (String(selectedId).startsWith('serial:')) { Serial.open(String(selectedId).slice(7)); return; } if (String(selectedId).startsWith('local:')) { const p = (app.profiles || []).find(x => 'local:' + x.id === selectedId); if (p) app.openTerminal({ profile: p }); return; } const hh = byId(selectedId); if (hh) connect(hh); } };
 })();

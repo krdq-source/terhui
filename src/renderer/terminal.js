@@ -58,6 +58,7 @@ window.TerminalTab = (() => {
       this.hostId = o.hostId || null;
       this.profile = o.profile || null;   // local shell profile → pty transport instead of ssh
       this.local = !!o.profile;
+      this.serial = o.serial ? { ...o.serial } : null;   // serial port settings → serial transport (see serial.js)
       this.entry = o.entry;                 // { name, host, port, username, ... }
       this.settings = o.settings;
       this.cb = o.callbacks || {};
@@ -70,6 +71,13 @@ window.TerminalTab = (() => {
       if (o.container) o.container.append(this.wrap);
       this.group = null;
       this._buildTerm();
+      if (this.serial) {
+        this.io = { rx: 0, tx: 0 }; this.view = { hex: false, ts: false };
+        this.lines = { dtr: this.serial.dtr !== false, rts: this.serial.rts !== false, signals: null };
+        this.logFile = null; this.waiting = false;   // waiting = the device was unplugged, reopen when it is back
+        this._hex = { row: [], off: 0 }; this._bol = true;
+        this.bar = Serial.bar(this);   // TabGroup puts it under the terminal
+      }
       all.add(this);
       fontsReady.then(() => this.refreshFont());
     }
@@ -89,7 +97,7 @@ window.TerminalTab = (() => {
         scrollback: s.scrollback || 10000,
         cursorStyle: s.cursorStyle || 'block', cursorBlink: !!s.cursorBlink,
         allowTransparency: needsTransparency(s), macOptionIsMeta: true, drawBoldTextInBrightColors: true, minimumContrastRatio: 1,
-        rightClickSelectsWord: false, convertEol: false, scrollOnUserInput: true,
+        rightClickSelectsWord: false, convertEol: !!(this.serial && this.serial.addCr), scrollOnUserInput: true,
         windowOptions: { getWinSizePixels: true, getCellSizePixels: true, getWinSizeChars: true },
         // OSC 8 hyperlinks (Claude Code, ls --hyperlink, gcc…): without this xterm falls back to a window.confirm() prompt
         linkHandler: { activate: (ev, uri) => openLink(ev, uri), allowNonHttpProtocols: false },
@@ -204,7 +212,8 @@ window.TerminalTab = (() => {
     _setStatus(st, detail) { this.status = st; this.cb.onStatus && this.cb.onStatus(this, st, detail); }
     _setCwd(p) { if (p !== this.cwd) { this.cwd = p; this.cb.onCwd && this.cb.onCwd(this, p); } }
 
-    async connect() {
+    async connect(o) {
+      if (this.serial) return this._connectSerial(o);
       this.fitNow();
       this._setStatus('connecting');
       if (!this.local) this.term.writeln(`\x1b[90m${t('ssh.connecting', { h: `${this.entry.username ? this.entry.username + '@' : ''}${this.entry.host}:${this.entry.port || 22}` })}\x1b[0m`);
@@ -259,6 +268,7 @@ window.TerminalTab = (() => {
     }
 
     onData(data) {
+      if (this.serial) return this._serialIn(data);
       const si = this.si;
       if (!si) return this.term.write(data);
       if (si.phase === 'wait') {
@@ -288,10 +298,11 @@ window.TerminalTab = (() => {
     toShellPath(p) { return (this.local && this.profile.wsl) ? WslPath.toLinux(this.profile.wsl, p) : p; }
     /** Where the file browser should start for this pane. */
     fsHome() { if (this.local && this.profile.wsl) return this.toFsPath(this.cwd) || WslPath.rootOf(this.profile.wsl); return this.cwd || this.remoteHome || null; }
-    _send(data) { if (this.local) window.api.pty.write(this.sessionId, data); else window.api.ssh.write(this.sessionId, data); }
-    _resize(cols, rows) { if (this.local) window.api.pty.resize(this.sessionId, cols, rows); else window.api.ssh.resize(this.sessionId, cols, rows); }
+    _send(data) { if (this.serial) return this._serialOut(data); if (this.local) window.api.pty.write(this.sessionId, data); else window.api.ssh.write(this.sessionId, data); }
+    _resize(cols, rows) { if (this.serial) return; if (this.local) window.api.pty.resize(this.sessionId, cols, rows); else window.api.ssh.resize(this.sessionId, cols, rows); }
 
-    onClosed(reason) {
+    onClosed(reason, lost) {
+      if (this.serial) return this._serialClosed(reason, lost);
       this.sessionId = null;
       this.term.writeln(`\r\n\x1b[33m${t(this.local ? 'local.exited' : 'ssh.closed')}\x1b[0m \x1b[90m(${reason || ''})\x1b[0m`);
       this.term.writeln(`\x1b[90m${t('ssh.reconnect')}\x1b[0m`);
@@ -299,7 +310,115 @@ window.TerminalTab = (() => {
       this.cb.onClosed && this.cb.onClosed(this);
     }
 
-    async reconnect() { if (this.status === 'connected' || this.status === 'connecting') return; this.term.reset(); await this.connect(); }
+    async reconnect() { if (this.status === 'connected' || this.status === 'connecting') return; if (!this.serial) this.term.reset(); await this.connect(); }   // a serial pane keeps its log across reconnects
+
+    // ---- serial transport ----
+    /** A dim marker line between the device's own output ("── ttyUSB0 opened ──"). */
+    _note(text, sgr = '90') {
+      this._hex.row = []; this._bol = true;
+      const nl = this.term.buffer.active.cursorX > 0 ? '\r\n' : '';
+      this.term.write(`${nl}\x1b[${sgr}m── ${text} ──\x1b[0m\r\n`);
+    }
+    async _connectSerial({ quiet } = {}) {
+      this.fitNow();
+      this._setStatus('connecting'); this.bar.update();
+      try {
+        const r = await window.api.serial.open(this.serial);
+        this.sessionId = r.sessionId; this.waiting = false;
+        this.serialState(r);
+        this._note(t('serial.opened', { p: Serial.describe(this.serial) }), '32');
+        this._setStatus('connected');
+        if (!quiet) this.term.focus();
+      } catch (err) {
+        const msg = (err.message || String(err)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+        if (!quiet) { this._note(msg, '31'); this.term.writeln(`\x1b[90m${t('ssh.reconnect')}\x1b[0m`); }
+        this._setStatus('closed', msg);
+      }
+      this.bar.update();
+    }
+    /** State pushed by main: effective settings, DTR/RTS, CTS/DSR/DCD, capture file. */
+    serialState(st) {
+      if (!st) return;
+      if (st.cfg) for (const k of ['baudRate', 'dataBits', 'parity', 'stopBits', 'flow', 'dtr', 'rts']) this.serial[k] = st.cfg[k];
+      this.lines = { dtr: !!st.dtr, rts: !!st.rts, signals: st.signals || null };
+      this.logFile = st.logFile || null;
+      this.bar.update();
+    }
+    _serialClosed(reason, lost) {
+      this.sessionId = null; this.logFile = null; this.waiting = !!lost;
+      this._note(lost ? t('serial.lost', { p: this.entry.host }) : t('serial.closedNote', { p: this.entry.host }), lost ? '33' : '90');
+      this._setStatus('closed', reason);
+      this.cb.onClosed && this.cb.onClosed(this);
+      this.bar.update();
+    }
+    /** Close the port but keep the pane (frees the port for a flasher); Enter or the toolbar opens it again. */
+    disconnect() { this.waiting = false; if (this.sessionId) window.api.serial.close(this.sessionId); }
+    _serialOut(d) {
+      const c = this.serial; let out = d;
+      if (c.bs === 'bs') out = out.replace(/\x7f/g, '\b');
+      if (c.eol === 'lf') out = out.replace(/\r/g, '\n'); else if (c.eol === 'crlf') out = out.replace(/\r/g, '\r\n');
+      if (c.localEcho && !this.view.hex) this.term.write(d.replace(/\r/g, '\r\n').replace(/\x7f/g, '\b \b'));
+      this.io.tx += out.length;
+      window.api.serial.write(this.sessionId, out);
+      this.bar.tick(false);
+    }
+    _serialIn(data) {
+      this.io.rx += data.length; this.bar.tick(true);
+      if (this.view.hex) return this._hexIn(data);
+      if (this.view.ts) return this._tsIn(data);
+      this.term.write(data);
+    }
+    /** Hex dump view: offset, bytes, ASCII. The unfinished last row is redrawn in place as bytes arrive. */
+    _hexIn(data) {
+      const hx = this._hex; const per = this.term.cols >= 78 ? 16 : this.term.cols >= 45 ? 8 : 4;
+      const line = () => {
+        let hex = '';
+        for (let i = 0; i < per; i++) { hex += (i < hx.row.length ? hx.row[i].toString(16).padStart(2, '0') : '  ') + ' '; if (i === 7 && per > 8) hex += ' '; }
+        const asc = hx.row.map(c => (c >= 32 && c < 127 ? String.fromCharCode(c) : '.')).join('');
+        return `\x1b[90m${hx.off.toString(16).padStart(8, '0')}\x1b[0m  ${hex} \x1b[90m|\x1b[0m${asc}\x1b[90m|\x1b[0m`;
+      };
+      let out = '';
+      for (const byte of data) {
+        hx.row.push(byte);
+        if (hx.row.length >= per) { out += '\r\x1b[2K' + line() + '\r\n'; hx.off += hx.row.length; hx.row = []; }
+      }
+      if (hx.row.length) out += '\r\x1b[2K' + line();
+      this.term.write(out);
+    }
+    /** Text view with the time of arrival in front of every line. */
+    _tsIn(data) {
+      let i = 0;
+      while (i < data.length) {
+        if (this._bol) { const d = new Date(); const p = (n, w = 2) => String(n).padStart(w, '0'); this.term.write(`\x1b[90m${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}\x1b[0m `); this._bol = false; }
+        const j = data.indexOf(10, i);
+        if (j < 0) { this.term.write(data.subarray(i)); break; }
+        this.term.write(data.subarray(i, j + 1)); this._bol = true; i = j + 1;
+      }
+    }
+    setView(patch) {
+      const was = this.view.hex;
+      Object.assign(this.view, patch);
+      if (was !== this.view.hex) { if (this._hex.row.length || this.term.buffer.active.cursorX > 0) this.term.write('\r\n'); this._hex.row = []; this._bol = true; }
+      this.bar.update();
+    }
+    clearScreen() { this.term.reset(); this._hex = { row: [], off: 0 }; this._bol = true; this.term.focus(); }
+    /** Change settings (from the dialog or the toolbar). Port parameters are applied to the open port at once. */
+    async applySerial(patch) {
+      const before = Serial.describe(this.serial); const name = this.serial.name;
+      const linePatch = {}; for (const k of ['baudRate', 'dataBits', 'parity', 'stopBits', 'flow']) if (patch[k] !== undefined && patch[k] !== this.serial[k]) linePatch[k] = patch[k];
+      Object.assign(this.serial, patch);
+      this.term.options.convertEol = !!this.serial.addCr;
+      if (this.sessionId && this.status === 'connected' && Object.keys(linePatch).length) {
+        try { this.serialState(await window.api.serial.update(this.sessionId, linePatch)); if (Serial.describe(this.serial) !== before) this._note(Serial.describe(this.serial)); }
+        catch (err) { UI.errToast(err); try { this.serialState(await window.api.serial.state(this.sessionId)); } catch (_) {} }
+      }
+      if (this.serial.name !== name) { this.title = this.serial.name || this.entry.host; this.entry = { ...this.entry, name: this.title }; if (this.group) this.group.layout(); }
+      this.bar.update();
+      this.cb.onStatus && this.cb.onStatus(this, this.status);
+    }
+    async setLines(patch) { if (this.sessionId) this.serialState(await window.api.serial.set(this.sessionId, patch)); }
+    async sendBreak() { if (!this.sessionId) return; await window.api.serial.sendBreak(this.sessionId, 300); this._note('BREAK'); }
+    async toggleLog() { if (this.sessionId) this.serialState(await window.api.serial.log(this.sessionId, !this.logFile)); }
 
     /** Send a `cd` to the interactive shell. */
     cd(path) {
@@ -320,7 +439,7 @@ window.TerminalTab = (() => {
     }
 
     /** Everything needed to re-create this pane in another window (the session itself stays in main). */
-    toPayload() { return { sessionId: this.sessionId, hostId: this.hostId, entry: this.entry, profile: this.profile, title: this.title, cwd: this.cwd, remoteHome: this.remoteHome, status: this.status, buffer: this.serialize() }; }
+    toPayload() { return { sessionId: this.sessionId, hostId: this.hostId, entry: this.entry, profile: this.profile, serial: this.serial, io: this.io, view: this.view, waiting: this.waiting, title: this.title, cwd: this.cwd, remoteHome: this.remoteHome, status: this.status, buffer: this.serialize() }; }
     serialize() { try { return this.serializer.serialize({ scrollback: 5000 }); } catch (_) { return ''; } }
     /** Take over a live session that was created by another window. */
     adopt(p) {
@@ -328,15 +447,20 @@ window.TerminalTab = (() => {
       if (p.buffer) this.term.write(p.buffer);
       this._setStatus(p.status === 'connected' && p.sessionId ? 'connected' : 'closed');
       if (this.status === 'connected') requestAnimationFrame(() => { this.fitNow(); this._resize(this.term.cols, this.term.rows); });
+      if (this.serial) {
+        if (p.io) this.io = { ...p.io }; if (p.view) this.view = { ...p.view }; this.waiting = !!p.waiting;
+        this.bar.update();
+        if (this.sessionId) window.api.serial.state(this.sessionId).then(st => this.serialState(st)).catch(() => {});
+      }
     }
     /** Drop the terminal widget but keep the session alive (it moves to another window). */
-    release() { all.delete(this); this._ro.disconnect(); try { this.term.dispose(); } catch (_) {} this.wrap.remove(); this.sessionId = null; }
+    release() { all.delete(this); this._ro.disconnect(); try { this.term.dispose(); } catch (_) {} this.wrap.remove(); if (this.bar) this.bar.el.remove(); this.sessionId = null; }
 
     async close() {
-      if (this.sessionId) { try { await (this.local ? window.api.pty.close(this.sessionId) : window.api.ssh.close(this.sessionId)); } catch (_) {} }
+      if (this.sessionId) { try { await (this.serial ? window.api.serial.close(this.sessionId) : this.local ? window.api.pty.close(this.sessionId) : window.api.ssh.close(this.sessionId)); } catch (_) {} }
       all.delete(this); this._ro.disconnect();
       try { this.term.dispose(); } catch (_) {}
-      this.wrap.remove();
+      this.wrap.remove(); if (this.bar) this.bar.el.remove();
     }
   }
   TerminalTab.redrawAll = redrawAll;

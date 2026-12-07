@@ -31,9 +31,10 @@ window.App = (() => {
   };
 
   /** Open a terminal: in a new tab, or as a split of pane `from` (dir 'h' | 'v'). Returns the pane. */
-  app.openTerminal = async ({ hostId, entry, profile, from, dir, before }) => {
+  app.openTerminal = async ({ hostId, entry, profile, serial, from, dir, before }) => {
     if (profile && !entry) entry = { name: profile.name, host: 'local', username: '', local: true };
-    const pane = new TerminalTab({ hostId, entry, profile, settings: app.settings, callbacks: paneCallbacks });
+    if (serial && !entry) entry = { name: serial.name || Serial.shortName(serial.path), host: Serial.shortName(serial.path), username: '', serial: true };
+    const pane = new TerminalTab({ hostId, entry, profile, serial, settings: app.settings, callbacks: paneCallbacks });
     let group = from ? from.group : null;
     if (!group) { group = new TabGroup(app); app.tabs.push(group); $('#terminals').append(group.wrap); }
     group.add(pane, from, dir, before);
@@ -43,7 +44,13 @@ window.App = (() => {
     if (pane.status === 'connected' && !app.detached) Recent.add(pane);
     return pane;
   };
-  app.split = (dir, from, before) => { from = from || app.activeTab(); if (!from) return; if (!dir) { const r = from.wrap.getBoundingClientRect(); dir = r.width > r.height * 1.5 ? 'h' : 'v'; } return app.openTerminal({ hostId: from.hostId, entry: from.entry, profile: from.profile, from, dir, before }); };
+  app.split = (dir, from, before) => { from = from || app.activeTab(); if (!from) return;
+    if (from.serial) {   // a port can only be opened once: put a local shell next to it (flasher, build, logs)
+      const p = (app.profiles || [])[0]; if (!p) { UI.toast(t('serial.split'), 'warn'); return; }
+      if (!dir) { const r = from.wrap.getBoundingClientRect(); dir = r.width > r.height * 1.5 ? 'h' : 'v'; }
+      return app.openTerminal({ profile: p, from, dir, before });
+    }
+    if (!dir) { const r = from.wrap.getBoundingClientRect(); dir = r.width > r.height * 1.5 ? 'h' : 'v'; } return app.openTerminal({ hostId: from.hostId, entry: from.entry, profile: from.profile, from, dir, before }); };
   const IS_MAC = navigator.platform.startsWith('Mac');
   const MOD = IS_MAC ? 'Cmd' : 'Ctrl';   // for shortcut hints
   app.dropGroup = (g) => { const idx = app.tabs.indexOf(g); if (idx < 0) return; app.tabs.splice(idx, 1); g.wrap.remove(); if (app.activeId === g.id) { const next = app.tabs[Math.min(idx, app.tabs.length - 1)]; activateTab(next ? next.id : null); } renderTabs(); };
@@ -81,7 +88,7 @@ window.App = (() => {
   // at a position) and the edges of panes (dock beside). Released over no window → new window at that spot.
   let drag = null;   // { kind:'tab'|'pane', id, dragId, x0, y0, started, pointerId }
   app.dropTarget = null;
-  const colorOf = (pane) => { if (!pane) return ''; if (pane.local) return (pane.profile && pane.profile.color) || ''; const hh = pane.hostId ? Hosts.byId(pane.hostId) : null; return (hh && hh.color) || ''; };
+  const colorOf = (pane) => { if (!pane) return ''; if (pane.serial) return pane.serial.color || ''; if (pane.local) return (pane.profile && pane.profile.color) || ''; const hh = pane.hostId ? Hosts.byId(pane.hostId) : null; return (hh && hh.color) || ''; };
   const dragSubject = (d) => d.kind === 'tab' ? { g: app.tabs.find(x => x.id === d.id) || null, pane: null } : { g: null, pane: TabGroup.paneById(d.id) || null };
   const payloadOf = (d) => { const { g, pane } = dragSubject(d); if (g) return { panes: g.panes.map(p => p.toPayload()), tree: g.serializeTree() }; if (pane) return { panes: [pane.toPayload()], tree: { type: 'leaf', pane: 0 } }; return null; };
   /** Drop the dragged tab/pane from this window (its sessions live on in main and move to another window). */
@@ -179,7 +186,7 @@ window.App = (() => {
     adoptPayload(payload);
   });
   function adoptPayload(payload) {
-    const panes = payload.panes.map(p => { const pane = new TerminalTab({ hostId: p.hostId, entry: p.entry, profile: p.profile, settings: app.settings, callbacks: paneCallbacks }); pane.title = p.title; return pane; });
+    const panes = payload.panes.map(p => { const pane = new TerminalTab({ hostId: p.hostId, entry: p.entry, profile: p.profile, serial: p.serial, settings: app.settings, callbacks: paneCallbacks }); pane.title = p.title; return pane; });
     const g = new TabGroup(app); app.tabs.push(g); $('#terminals').append(g.wrap);
     g.restore(payload.tree, panes);
     window.api.window.own(payload.panes.map(p => p.sessionId).filter(Boolean));
@@ -228,21 +235,21 @@ window.App = (() => {
 
   function renderTabs() {
     const box = $('#tabs'); box.innerHTML = '';
+    const dotColor = (pp) => { if (pp.serial) return pp.serial.color || ''; const ph = pp.hostId ? Hosts.byId(pp.hostId) : null; return (ph && ph.color) || ''; };
+    const target = (pp) => pp.serial ? Serial.describe(pp.serial) : pp.local ? pp.profile.command : `${pp.entry.username || ''}@${pp.entry.host}:${pp.entry.port || 22}`;
     for (const g of app.tabs) {
       const p = g.activePane || g.panes[0]; if (!p) continue;
-      const hh = p.hostId ? Hosts.byId(p.hostId) : null;
       const inactive = g.panes.every(x => x.status !== 'connected' && x.status !== 'connecting');
       const split = g.panes.length > 1;
       // Split tabs render one segment per pane (like Chrome's split view): click a segment to focus that pane.
       const segs = split ? g.panes.map(pp => {
-        const ph = pp.hostId ? Hosts.byId(pp.hostId) : null;
-        return h('span', { class: 'seg' + (pp === g.activePane ? ' cur' : '') + (pp.status !== 'connected' && pp.status !== 'connecting' ? ' dead' : ''), title: `${pp.entry.username || ''}@${pp.entry.host}:${pp.entry.port || 22}`,
+        return h('span', { class: 'seg' + (pp === g.activePane ? ' cur' : '') + (pp.status !== 'connected' && pp.status !== 'connecting' ? ' dead' : ''), title: target(pp),
           onClick: (e) => { e.stopPropagation(); activateTab(g.id); g.focus(pp); } },
-          ph && ph.color ? h('span', { class: 'hc', style: { background: ph.color } }) : null,
+          dotColor(pp) ? h('span', { class: 'hc', style: { background: dotColor(pp) } }) : null,
           h('span', { class: 'title' }, pp.title + (pp.status === 'connecting' ? '…' : '')));
       }) : [h('span', { class: 'title' }, p.title + (p.status === 'connecting' ? '…' : ''))];
-      const el = h('div', { class: 'tab' + (g.id === app.activeId ? ' active' : '') + (inactive ? ' inactive' : '') + (split ? ' split' : ''), dataset: { id: g.id }, title: split ? '' : (p.local ? p.profile.command : `${p.entry.username || ''}@${p.entry.host}:${p.entry.port || 22}`) + (inactive ? ' (' + t('tab.inactive') + ')' : ''), onClick: () => activateTab(g.id), onAuxclick: (e) => { if (e.button === 1) closeTab(g.id); } },
-        !split && hh && hh.color ? h('span', { class: 'hc', style: { background: hh.color } }) : null,
+      const el = h('div', { class: 'tab' + (g.id === app.activeId ? ' active' : '') + (inactive ? ' inactive' : '') + (split ? ' split' : ''), dataset: { id: g.id }, title: split ? '' : target(p) + (inactive ? ' (' + t('tab.inactive') + ')' : ''), onClick: () => activateTab(g.id), onAuxclick: (e) => { if (e.button === 1) closeTab(g.id); } },
+        !split && dotColor(p) ? h('span', { class: 'hc', style: { background: dotColor(p) } }) : null,
         ...segs,
         h('span', { class: 'close tab-close', title: t('close'), onClick: (e) => { e.stopPropagation(); closeTab(g.id); } }, Icon('close', 12)));
       el.addEventListener('pointerdown', (e) => { if (e.button !== 0 || e.target.closest('.tab-close')) return; app.dragArm(e, { kind: 'tab', id: g.id }); });
@@ -251,13 +258,15 @@ window.App = (() => {
         UI.ctxmenu(e.clientX, e.clientY, [
         { label: t('pane.splitRight'), kbd: IS_MAC ? 'Cmd+D' : 'Ctrl+Shift+5', onClick: () => app.split('h') },
         { label: t('pane.splitDown'), kbd: IS_MAC ? 'Cmd+Shift+D' : 'Ctrl+Shift+6', onClick: () => app.split('v') },
-        { label: t('tab.duplicate'), onClick: () => app.openTerminal({ hostId: p.hostId, entry: p.entry, profile: p.profile }) },
+        { label: t('tab.duplicate'), onClick: () => app.openTerminal({ hostId: p.hostId, entry: p.entry, profile: p.profile }), disabled: !!p.serial },
         '-',
         { label: t('tab.detach'), onClick: () => app.detachGroup(g, window.screenX + 80, window.screenY + 80) },
         ...others.map(w => ({ label: w.main ? t('tab.attach') : t('tab.moveTo', { title: w.title || 'terhui' }), onClick: () => app.moveGroupTo(g, w.id) })),
         '-',
-        { label: t('menu.files'), onClick: () => p.local ? Files.openFor({ local: true, path: p.fsHome() }) : p.sessionId && Files.openFor({ sessionId: p.sessionId }), disabled: !p.sessionId },
-        { label: t('tab.reconnect'), onClick: () => p.reconnect(), disabled: p.status === 'connected' },
+        p.serial ? { label: t('serial.settings'), onClick: () => Serial.edit(p.serial.path) }
+          : { label: t('menu.files'), onClick: () => p.local ? Files.openFor({ local: true, path: p.fsHome() }) : p.sessionId && Files.openFor({ sessionId: p.sessionId }), disabled: !p.sessionId },
+        p.serial && p.status === 'connected' ? { label: t('serial.disconnect'), onClick: () => p.disconnect() }
+          : { label: t('tab.reconnect'), onClick: () => p.reconnect(), disabled: p.status === 'connected' },
         '-', { label: t('pane.close'), kbd: app.platform === 'darwin' ? 'Cmd+W' : 'Ctrl+Shift+W', onClick: () => closePane(p), disabled: g.panes.length < 2 },
         { label: t('close'), onClick: () => closeTab(g.id) }]); });
       box.append(el);
@@ -266,7 +275,7 @@ window.App = (() => {
   function updateStatus() {
     const tb = app.activeTab();
     $('#st-cwd').textContent = tb ? (tb.cwd || '') : '';
-    $('#st-session').textContent = tb ? `${tb.status === 'connected' ? '●' : '○'} ${tb.local ? tb.profile.name : `${tb.entry.username || ''}@${tb.entry.host}:${tb.entry.port || 22}`}` : '';
+    $('#st-session').textContent = tb ? `${tb.status === 'connected' ? '●' : '○'} ${tb.serial ? Serial.describe(tb.serial) : tb.local ? tb.profile.name : `${tb.entry.username || ''}@${tb.entry.host}:${tb.entry.port || 22}`}` : '';
     $('#st-size').textContent = tb ? `${tb.term.cols}×${tb.term.rows}` : '';
   }
   app.updateIndexStatus = async () => {
@@ -331,7 +340,7 @@ window.App = (() => {
   let statsTimer = null, statsBusy = false, statsKey = null;
   async function pollStats(immediate) {
     const tb = app.activeTab(); const el = $('#st-stats');
-    if (!tb || !tb.sessionId || tb.status !== 'connected') { el.innerHTML = ''; statsKey = null; return; }
+    if (!tb || tb.serial || !tb.sessionId || tb.status !== 'connected') { el.innerHTML = ''; statsKey = null; return; }   // a serial device has no CPU/memory to report
     const key = tb.local ? 'local:' + (tb.profile.wsl || 'host') : 'ssh:' + tb.sessionId;
     if (statsBusy) return; statsBusy = true;
     try {
@@ -666,7 +675,7 @@ window.App = (() => {
         case 'ArrowRight': case 'ArrowLeft': case 'ArrowDown': case 'ArrowUp':   // focus the neighbouring split pane
           e.preventDefault(); app.focusNeighbor(e.code.slice(5).toLowerCase()); return;
         case 'Enter': e.preventDefault(); { const g = app.activeGroup(); if (g) g.toggleMaximize(); } return;
-        case 'KeyN': e.preventDefault(); { const tb = app.activeTab(); if (tb) app.openTerminal({ hostId: tb.hostId, entry: tb.entry, profile: tb.profile }); } return;
+        case 'KeyN': e.preventDefault(); { const tb = app.activeTab(); if (tb && !tb.serial) app.openTerminal({ hostId: tb.hostId, entry: tb.entry, profile: tb.profile }); } return;
         case 'KeyR': e.preventDefault(); if (!inModal || $('.hist-modal')) History.open(); return;
         case 'Tab': e.preventDefault(); cycleTab(-1); return;
         case 'PageUp': e.preventDefault(); cycleTab(-1); return;
@@ -743,7 +752,7 @@ window.App = (() => {
     resizer($('#sidebar-resizer'), $('#sidebar'), 1, 'sidebarWidth');
     resizer($('#files-resizer'), $('#files'), -1, 'filePanelWidth');
     try { app.profiles = await window.api.profiles.list(); } catch (_) { app.profiles = []; }
-    Hosts.init(app); Files.init(app); Jump.init(app); History.init(app); Recent.init(app);
+    Serial.init(app); Hosts.init(app); Files.init(app); Jump.init(app); History.init(app); Recent.init(app);
     $('#btn-sidebar').addEventListener('click', toggleSidebar);
     $('#btn-newtab').addEventListener('click', () => { const sel = Hosts.selectedId; if (sel) Hosts.connectSelected(); else $('#quick-connect').focus(); });
     $('#btn-jump').addEventListener('click', () => Jump.open());

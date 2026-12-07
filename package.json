@@ -50,7 +50,8 @@
     "asarUnpack": [
       "node_modules/cpu-features/**",
       "node_modules/ssh2/lib/protocol/crypto/build/**",
-      "node_modules/node-pty/**"
+      "node_modules/node-pty/**",
+      "node_modules/@serialport/bindings-cpp/**"
     ],
     "linux": {
       "target": [
@@ -106,6 +107,7 @@
     "codemirror": "^5.65.21",
     "electron-updater": "6.8.11",
     "node-pty": "^1.1.0",
+    "serialport": "^13.0.0",
     "ssh2": "^1.17.0"
   },
   "devDependencies": {
@@ -116,6 +118,7 @@
     "ssh2@1.17.0": true,
     "cpu-features@0.0.10": true,
     "node-pty@1.1.0": true,
+    "@serialport/bindings-cpp@13.0.0": true,
     "electron@45.6.1": true
   }
 }

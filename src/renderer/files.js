@@ -131,7 +131,7 @@ window.Files = (() => {
 
     sources() {
       const list = [{ id: 'local', label: t('files.local') }];
-      for (const tab of app.panes()) if (!tab.local && tab.sessionId && tab.status === 'connected') list.push({ id: 'sftp:' + tab.sessionId, label: 'SFTP ' + tab.title });
+      for (const tab of app.panes()) if (!tab.local && !tab.serial && tab.sessionId && tab.status === 'connected') list.push({ id: 'sftp:' + tab.sessionId, label: 'SFTP ' + tab.title });
       for (const [id, c] of ftpConns) list.push({ id, label: 'FTP ' + c.label });
       for (const [id, c] of elevConns) { const b = list.find(x => x.id === c.base); if (b) list.push({ id, label: `${b.label} [${c.user}]` }); }
       return list;
@@ -458,14 +458,14 @@ window.Files = (() => {
   // host) re-targets the file pane, and every cd in the active terminal is mirrored.
   function followTarget(tab) { return tab.local ? { fsId: 'local', path: tab.toFsPath(tab.cwd) || tab.fsHome() } : { fsId: 'sftp:' + tab.sessionId, path: tab.cwd }; }
   async function applyFollow(p, tab) {
-    if (!tab || !tab.sessionId || tab.status !== 'connected' || !visible()) return;
+    if (!tab || tab.serial || !tab.sessionId || tab.status !== 'connected' || !visible()) return;   // a serial port has no file system
     const { fsId, path } = followTarget(tab);
     console.debug('[follow] pane', p.idx, 'tab', tab.id, '→', fsId, path, '| pane was', p.fsId, p.path);
     if (baseOf(p.fsId) !== fsId) await p.setSource(fsId, path || undefined);   // an elevated pane of the same host stays elevated
     else if (path && path !== p.path) await p.load(path);
   }
   function syncToTab(tab, force) {
-    if (!visible() || !tab || !tab.sessionId || tab.status !== 'connected') return;
+    if (!visible() || !tab || tab.serial || !tab.sessionId || tab.status !== 'connected') return;
     for (const p of panes) if (p.follow) applyFollow(p, tab);
     if (panes.some(p => p.follow && p.idx === 1)) { syncedTab = tab.id; return; }
     if (!force && syncedTab === tab.id) return;

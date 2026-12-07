@@ -30,6 +30,7 @@ window.History = (() => {
     if (ctl) { ctl.close(); return; }
     const tab = app.activeTab();
     if (!tab || !tab.sessionId) { UI.toast(t('jump.nosession'), 'warn'); return; }
+    if (tab.serial) { UI.toast(t('serial.na'), 'warn'); return; }
     const key = Jump.indexKey(tab);
     let data = cache.get(key) || { entries: [], files: [], pins: [] };
     let results = []; let active = 0; let terms = [];

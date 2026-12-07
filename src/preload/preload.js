@@ -1,7 +1,7 @@
 'use strict';
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
-const EVENTS = new Set(['ssh:data', 'ssh:status', 'ssh:closed', 'ssh:shell-closed', 'ssh:banner', 'ssh:error', 'pty:data', 'pty:exit', 'xfer:progress', 'index:progress', 'prompt', 'window:fullscreen', 'detach:init', 'drag:hover', 'drag:leave', 'drag:drop', 'drag:export', 'fs:elevClosed', 'update:state']);
+const EVENTS = new Set(['ssh:data', 'ssh:status', 'ssh:closed', 'ssh:shell-closed', 'ssh:banner', 'ssh:error', 'pty:data', 'pty:exit', 'serial:data', 'serial:closed', 'serial:state', 'serial:ports', 'xfer:progress', 'index:progress', 'prompt', 'window:fullscreen', 'detach:init', 'drag:hover', 'drag:leave', 'drag:drop', 'drag:export', 'fs:elevClosed', 'update:state']);
 
 const invoke = (ch) => (...args) => ipcRenderer.invoke(ch, ...args);
 
@@ -35,6 +35,11 @@ contextBridge.exposeInMainWorld('api', {
   wsl: { restart: invoke('wsl:restart') },
   profiles: { list: invoke('profiles:list'), detect: invoke('profiles:detect'), save: invoke('profiles:save') },
   pty: { spawn: invoke('pty:spawn'), close: invoke('pty:close'), write: (sessionId, data) => ipcRenderer.send('pty:write', { sessionId, data }), resize: (sessionId, cols, rows) => ipcRenderer.send('pty:resize', { sessionId, cols, rows }) },
+  serial: {
+    list: invoke('serial:list'), open: invoke('serial:open'), close: invoke('serial:close'), update: invoke('serial:update'), set: invoke('serial:set'),
+    sendBreak: invoke('serial:break'), state: invoke('serial:state'), log: invoke('serial:log'),
+    write: (sessionId, data) => ipcRenderer.send('serial:write', { sessionId, data }),
+  },
   dialog: { open: invoke('dialog:open'), save: invoke('dialog:save'), confirm: invoke('dialog:confirm') },
   themes: { list: invoke('themes:list'), import: invoke('themes:import'), save: invoke('themes:save'), delete: invoke('themes:delete') },
   wallpaper: { pick: invoke('wallpaper:pick'), read: invoke('wallpaper:read') },

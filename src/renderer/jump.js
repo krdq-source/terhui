@@ -12,6 +12,7 @@ window.Jump = (() => {
     if (ctl) { ctl.close(); return; }
     const tab = app.activeTab();
     if (!tab || !tab.sessionId) { UI.toast(t('jump.nosession'), 'warn'); return; }
+    if (tab.serial) { UI.toast(t('serial.na'), 'warn'); return; }
     const key = indexKey(tab);
     const hh = tab.hostId ? Hosts.byId(tab.hostId) : null;
     let info = await window.api.index.info(key);

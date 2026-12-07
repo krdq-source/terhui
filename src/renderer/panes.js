@@ -140,14 +140,14 @@ window.TabGroup = (() => {
       const btn = (icon, title, fn) => h('button', { class: 'icon-btn', title, onClick: (e) => { e.stopPropagation(); fn(); } }, Icon(icon, 14));
       const head = h('div', { class: 'pane-head', title: t('pane.dragHint') },
         h('span', { class: 'grip' }, Icon('menu', 12)),
-        h('span', { class: 'pt' }, pane.local ? pane.profile.name : `${pane.entry.username ? pane.entry.username + '@' : ''}${pane.entry.host}`),
+        h('span', { class: 'pt' }, pane.serial ? pane.title : pane.local ? pane.profile.name : `${pane.entry.username ? pane.entry.username + '@' : ''}${pane.entry.host}`),
         h('span', { class: 'spacer' }),
         btn('splitH', t('pane.splitRight'), () => app.split('h', pane)), btn('splitV', t('pane.splitDown'), () => app.split('v', pane)),
         btn('maximize', t('pane.maximize'), () => this.toggleMaximize()), btn('close', t('pane.close'), () => app.closePane(pane)));
       head.addEventListener('mousedown', () => this.focus(pane));
       head.addEventListener('pointerdown', (e) => { if (e.button !== 0 || e.target.closest('button')) return; app.dragArm && app.dragArm(e, { kind: 'pane', id: pane.id }); });
       const hint = h('div', { class: 'drop-hint', hidden: true });
-      const box = h('div', { class: 'pane-box' }, head, pane.wrap, hint);
+      const box = h('div', { class: 'pane-box' }, head, pane.wrap, pane.bar ? pane.bar.el : null, hint);
       box._pane = pane; box._hint = hint;
       pane.wrap.style.flex = '';
       return box;

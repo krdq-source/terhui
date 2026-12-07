@@ -10,6 +10,7 @@ const elevate = require('./elevate');
 const { Indexer } = require('./indexer');
 const { HistoryStore } = require('./history');
 const { LocalShellManager, detectProfiles, localHistoryFiles } = require('./local-shell');
+const { SerialManager } = require('./serial');
 const stats = require('./stats');
 const { QuickUnlock } = require('./quick-unlock');
 const { Updater } = require('./updater');
@@ -59,12 +60,13 @@ const DEFAULT_SETTINGS = {
   shellIntegration: true, ctrlWClosesTab: false,
   autoUpdate: true,      // check GitHub releases on start and every few hours
   localProfiles: null,   // null = not detected yet; [] = user removed all
+  serialPorts: {},       // port path -> remembered settings (baud rate, framing, name, colour …)
   recent: [],            // last connections shown in the sidebar footer
 };
 const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif'];
 
 let win = null;
-let vault, knownHosts, sessions, transfers, indexer, settings, history, shells, quick, updater;
+let vault, knownHosts, sessions, transfers, indexer, settings, history, shells, serial, quick, updater;
 const localFS = new LocalFS();
 const ftpConns = new Map();  // fsId -> FtpFS
 const elevated = new Map();  // fsId 'elev:<base>:<method>:<user>' -> ElevatedSession (sftp-server run through sudo/su)
@@ -175,7 +177,7 @@ function sendSession(sessionId, channel, payload) {
 }
 const dlgWin = () => BrowserWindow.getFocusedWindow() || win;
 function sessionsOwnedBy(wc) { const out = []; for (const [id, w] of owners) if (w === wc) out.push(id); return out; }
-function killSession(id) { const s = sessions.get(id); if (s) s.close(); else shells.kill(id); owners.delete(id); }
+function killSession(id) { const s = sessions.get(id); if (s) s.close(); else if (serial.get(id)) serial.close(id); else shells.kill(id); owners.delete(id); }
 
 /** Install the bundled Nerd Font symbols into the user's font directory once, so the icons are also
  *  available outside terhui. The app itself does not depend on this: it loads the same file directly. */
@@ -235,7 +237,7 @@ function createDetachedWindow({ x, y, width, height }, payload) {
   w.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   w.on('close', (e) => {
     if (app.__quitting) return;
-    const mine = sessionsOwnedBy(w.webContents).filter(id => sessions.get(id) || shells.sessions.get(id));
+    const mine = sessionsOwnedBy(w.webContents).filter(id => sessions.get(id) || shells.sessions.get(id) || serial.get(id));
     if (mine.length && settings.confirmClose) {
       const r = dialog.showMessageBoxSync(w, { type: 'question', buttons: ['Close', 'Cancel'], defaultId: 1, cancelId: 1, message: `Close this window? ${mine.length} session(s) will be disconnected.` });
       if (r === 1) { e.preventDefault(); return; }
@@ -277,8 +279,8 @@ function createWindow() {
   win.on('leave-full-screen', () => send('window:fullscreen', false));
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.on('close', (e) => {
-    if (settings.confirmClose && sessions.sessions.size > 0 && !app.__quitting) {
-      const r = dialog.showMessageBoxSync(win, { type: 'question', buttons: ['Close', 'Cancel'], defaultId: 1, cancelId: 1, message: `Close terhui? ${sessions.sessions.size + shells.sessions.size} active session(s) will be disconnected.` });
+    if (settings.confirmClose && sessions.sessions.size + serial.sessions.size > 0 && !app.__quitting) {
+      const r = dialog.showMessageBoxSync(win, { type: 'question', buttons: ['Close', 'Cancel'], defaultId: 1, cancelId: 1, message: `Close terhui? ${sessions.sessions.size + shells.sessions.size + serial.sessions.size} active session(s) will be disconnected.` });
       if (r === 1) { e.preventDefault(); return; }
     }
     app.__quitting = true;
@@ -452,6 +454,32 @@ function registerIpc() {
   ipcMain.on('pty:write', (_e, { sessionId, data }) => shells.write(sessionId, data));
   ipcMain.on('pty:resize', (_e, { sessionId, cols, rows }) => shells.resize(sessionId, cols, rows));
   handle('pty:close', (sessionId) => { shells.kill(sessionId); return true; });
+
+  // serial ports
+  handle('serial:list', () => serial.refresh());
+  handle('serial:open', async function (config) {
+    const s = await serial.open(config);
+    owners.set(s.id, this.sender);
+    logLine('serial open', s.cfg.path, s.cfg.baudRate);
+    return { sessionId: s.id, ...serial.state(s) };
+  });
+  ipcMain.on('serial:write', (_e, { sessionId, data }) => serial.write(sessionId, data));
+  handle('serial:close', (sessionId) => { serial.close(sessionId); return true; });
+  handle('serial:update', (sessionId, patch) => serial.update(sessionId, patch || {}));
+  handle('serial:set', (sessionId, lines) => serial.set(sessionId, lines || {}));
+  handle('serial:break', (sessionId, ms) => serial.sendBreak(sessionId, ms));
+  handle('serial:state', (sessionId) => { const s = serial.get(sessionId); return s ? serial.state(s) : null; });
+  // capture to a file: on = ask where to save and start, off = stop
+  handle('serial:log', async (sessionId, on) => {
+    const s = serial.require(sessionId);
+    if (!on) return serial.setLog(sessionId, null);
+    const d = new Date(); const p2 = (n) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+    const name = s.cfg.path.replace(/^.*[\\/]/, '').replace(/[^\w.-]+/g, '_');
+    const r = await dialog.showSaveDialog(dlgWin(), { title: 'Capture serial output to a file', defaultPath: path.join(app.getPath('documents'), `${name}-${stamp}.log`), filters: [{ name: 'Log', extensions: ['log', 'txt'] }] });
+    if (r.canceled || !r.filePath) return serial.state(s);
+    return serial.setLog(sessionId, r.filePath);
+  });
   handle('history:fetchLocal', async (hostKey, opts = {}) => {
     const { parseBash, parseZsh, parseFish, mergeRank, splitBlob, FETCH_CMD } = require('./history');
     const sources = [];
@@ -650,6 +678,13 @@ else {
     shells = new LocalShellManager(ud);
     shells.on('data', (id, d) => sendSession(id, 'pty:data', { sessionId: id, data: d }));
     shells.on('exit', (id, info) => { sendSession(id, 'pty:exit', { sessionId: id, ...info }); owners.delete(id); });
+    serial = new SerialManager();
+    serial.on('data', (id, d) => sendSession(id, 'serial:data', { sessionId: id, data: d }));
+    serial.on('close', (id, info) => { sendSession(id, 'serial:closed', { sessionId: id, ...info }); owners.delete(id); });
+    serial.on('signals', (id, st) => sendSession(id, 'serial:state', { sessionId: id, ...st }));
+    serial.on('ports', (ports) => sendAll('serial:ports', ports));
+    serial.on('log', (m) => logLine(m));
+    serial.watch();
     updater = new Updater({ app, log: logLine, enabled: () => settings.autoUpdate !== false });
     updater.on('state', (st) => sendAll('update:state', st));
     registerIpc();
@@ -658,5 +693,5 @@ else {
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
   }).catch(err => fatal('startup', err));
   app.on('window-all-closed', () => { app.quit(); });
-  app.on('before-quit', () => { app.__quitting = true; try { shells && shells.closeAll(); sessions && sessions.closeAll(); for (const f of ftpConns.values()) f.close(); for (const e of elevated.values()) e.close(); } catch (_) {} });
+  app.on('before-quit', () => { app.__quitting = true; try { shells && shells.closeAll(); serial && serial.closeAll(); sessions && sessions.closeAll(); for (const f of ftpConns.values()) f.close(); for (const e of elevated.values()) e.close(); } catch (_) {} });
 }

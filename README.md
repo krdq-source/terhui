@@ -63,6 +63,18 @@ To try an update without publishing, serve a `dist` folder over HTTP and start a
   WSLENV for WSL, a private ZDOTDIR for zsh), so nothing is typed into the shell. WSL tabs browse the distro's own file
   system through `\\wsl.localhost\<Distro>\` with paths mapped both ways (`/mnt/c` ↔ `C:\`).
 
+**Serial ports**
+- Section "Serial" in the sidebar: every port that is plugged in (USB-UART adapters, dev boards, console cables) with its
+  product name, updated live on plug/unplug; double-click opens it. Settings are remembered per port, so ports used
+  before stay in the list (dimmed) while unplugged. `+` on the section header opens a port by path, and quick connect
+  accepts `COM3`, `/dev/ttyUSB0 9600`.
+- A toolbar under the pane: open/close the port without closing the pane (frees it for a flasher), baud rate (switched
+  live), frame, DTR/RTS toggles, CTS/DSR/DCD indicators, BREAK, RX/TX counters, hex dump view, per-line timestamps,
+  local echo, capture to a file. Port settings (data bits, parity, stop bits, flow control, what Enter and Backspace
+  send, DTR/RTS state on open) are in the gear dialog.
+- When the device is unplugged the pane keeps its output and reopens the port by itself once the device is back.
+  Linux lists ports from sysfs (no phantom `ttyS*`), and a permission error names the group to join.
+
 **Credential vault**
 - `vault.json` in the user-data dir, AES-256-GCM, key from master password via scrypt (N=2^15).
 - Per host: name, group, colour, host/port, user, password **or** private key (pasted or file) + passphrase **or** ssh-agent,
@@ -131,7 +143,7 @@ load average, uptime) via one `/proc` read over SSH (sysctl/vm_stat on macOS hos
 ## Layout
 
 ```
-src/main/      Electron main: vault.js, ssh-manager.js, fs-backends.js (local/sftp/ftp + transfers), elevate.js (sudo/su panes), indexer.js, main.js (IPC)
+src/main/      Electron main: vault.js, ssh-manager.js, serial.js (serial ports), fs-backends.js (local/sftp/ftp + transfers), elevate.js (sudo/su panes), indexer.js, main.js (IPC)
 src/preload/   contextBridge API (sandboxed renderer, no Node access)
 src/renderer/  UI: app.js, terminal.js (xterm), hosts.js, files.js, jump.js, themes.js, i18n.js (en/ru), ui.js
 test/          node:test suite + in-process SSH server (ssh2 server + node-pty + OpenSSH sftp-server)
