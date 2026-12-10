@@ -17,7 +17,7 @@ window.TabGroup = (() => {
       this.wrap = h('div', { class: 'tab-group' });
       this.root = null; this.panes = []; this.activePane = null; this.maximized = false;
     }
-    get title() { const p = this.activePane || this.panes[0]; return p ? p.title + (this.panes.length > 1 ? ` (${this.panes.length})` : '') : ''; }
+    get title() { const p = this.activePane || this.panes[0]; return p ? p.label + (this.panes.length > 1 ? ` (${this.panes.length})` : '') : ''; }
     get status() { const p = this.activePane || this.panes[0]; return p ? p.status : 'closed'; }
 
     /** Add a pane; if `from` is given, split that pane in direction `dir` ('h' = side by side, 'v' = stacked). */

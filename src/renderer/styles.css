@@ -55,6 +55,9 @@ body.pane-dragging .tab, body.pane-dragging .pane-head { cursor: grabbing; }
 .tab:first-child { border-left: 1px solid var(--border); }
 .tab.active { background: var(--bg); color: var(--fg); margin-bottom: -1px; border-bottom: 1px solid var(--bg); }
 .tab:hover:not(.active) { background: var(--hover); }
+.tab .cc { width: 14px; height: 14px; flex: none; }
+.tab .cc.busy { animation: cc-spin 1.6s linear infinite; }
+@keyframes cc-spin { to { transform: rotate(360deg); } }
 .tab .title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab.inactive .title { color: var(--fg2); font-style: italic; }
 .tab .close { width: 18px; height: 18px; display: flex; align-items: center; justify-content: center; border-radius: var(--radius); visibility: hidden; color: var(--fg2); }

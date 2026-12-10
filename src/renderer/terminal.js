@@ -126,7 +126,8 @@ window.TerminalTab = (() => {
         // Common default prompts set the title to "user@host: /path" or "user@host:~/path"
         const m = title.match(/^[^\s:@]+@[^\s:]+:\s*(.+)$/);
         if (m) { let p = m[1].trim(); if (p === '~' || p.startsWith('~/')) { if (this.remoteHome) p = this.remoteHome + p.slice(1); else return; } if (p.startsWith('/')) this._setCwd(p); }
-        this.cb.onTitle && this.cb.onTitle(this, title);
+        this._claudeTitle(title);
+        this.cb.onTitle && this.cb.onTitle(this, this.label);
       });
       term.onData((d) => { if (this.sessionId && this.status === 'connected') this._send( d); else if (this.status === 'closed' && d === '\r') this.reconnect(); });
       term.onBinary((d) => { if (this.sessionId) this._send( d); });
@@ -151,8 +152,21 @@ window.TerminalTab = (() => {
       } catch (err) { console.warn('webgl renderer unavailable, using DOM renderer', err); this.webgl = null; }
     }
 
+    // Claude Code titles the terminal "<status glyph> <chat name>" (OSC 0): ✳ idle, a spinner glyph while it works,
+    // "Claude Code" before the chat has a name, and an empty title when it exits. The tab then shows the chat name.
+    _claudeTitle(title) {
+      const m = /^(\S)\s+(.+)$/u.exec(title || '');
+      const known = m && (this.claude || m[1] === '\u2733' || m[2] === 'Claude Code') && !/[\p{L}\p{N}]/u.test(m[1]);
+      const next = known ? { name: m[2].trim(), busy: m[1] !== '\u2733' } : title === 'Claude Code' ? { name: title, busy: false } : null;
+      if (JSON.stringify(next) === JSON.stringify(this.claude)) return;
+      this.claude = next;
+    }
+    get label() { return this.claude ? this.claude.name : this.title; }
+
     _keyHandler(e) {
       if (e.type !== 'keydown') return true;
+      // Shift+Enter = newline in Claude Code's prompt (it reads ESC CR as Alt+Enter); xterm.js has no kitty keyboard protocol
+      if (this.claude && e.key === 'Enter' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) { if (this.sessionId) this._send('\x1b\r'); e.preventDefault(); return false; }
       const ctrlShift = (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey;
       if (ctrlShift && (e.code === 'KeyC')) { if (this.term.hasSelection()) { this.copy(); e.preventDefault(); return false; } return true; }
       if (ctrlShift && (e.code === 'KeyV')) { this.paste(); e.preventDefault(); return false; }
@@ -444,7 +458,7 @@ window.TerminalTab = (() => {
     }
 
     /** Everything needed to re-create this pane in another window (the session itself stays in main). */
-    toPayload() { return { sessionId: this.sessionId, hostId: this.hostId, entry: this.entry, profile: this.profile, serial: this.serial, io: this.io, view: this.view, waiting: this.waiting, title: this.title, cwd: this.cwd, remoteHome: this.remoteHome, status: this.status, buffer: this.serialize() }; }
+    toPayload() { return { sessionId: this.sessionId, hostId: this.hostId, entry: this.entry, profile: this.profile, serial: this.serial, io: this.io, view: this.view, waiting: this.waiting, title: this.title, claude: this.claude, cwd: this.cwd, remoteHome: this.remoteHome, status: this.status, buffer: this.serialize() }; }
     serialize() { try { return this.serializer.serialize({ scrollback: 5000 }); } catch (_) { return ''; } }
     /** Take over a live session that was created by another window. */
     adopt(p) {

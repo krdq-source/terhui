@@ -147,7 +147,7 @@ window.App = (() => {
       try { document.documentElement.setPointerCapture(drag.pointerId); } catch (_) {}   // keep getting pointer events outside the window
       document.body.classList.add('pane-dragging');
       const { g, pane } = dragSubject(drag); const p = pane || (g && (g.activePane || g.panes[0]));
-      window.api.window.dragBegin({ id: drag.dragId, kind: drag.kind, title: g ? g.title : (p ? p.title : ''), color: colorOf(p) }).catch(() => {});
+      window.api.window.dragBegin({ id: drag.dragId, kind: drag.kind, title: g ? g.title : (p ? p.label : ''), color: colorOf(p) }).catch(() => {});
     }
     const inside = e.clientX >= 0 && e.clientY >= 0 && e.clientX < window.innerWidth && e.clientY < window.innerHeight;
     if (inside) app.dragHover(drag.kind, e.clientX, e.clientY); else clearHints();
@@ -186,7 +186,7 @@ window.App = (() => {
     adoptPayload(payload);
   });
   function adoptPayload(payload) {
-    const panes = payload.panes.map(p => { const pane = new TerminalTab({ hostId: p.hostId, entry: p.entry, profile: p.profile, serial: p.serial, settings: app.settings, callbacks: paneCallbacks }); pane.title = p.title; return pane; });
+    const panes = payload.panes.map(p => { const pane = new TerminalTab({ hostId: p.hostId, entry: p.entry, profile: p.profile, serial: p.serial, settings: app.settings, callbacks: paneCallbacks }); pane.title = p.title; pane.claude = p.claude || null; return pane; });
     const g = new TabGroup(app); app.tabs.push(g); $('#terminals').append(g.wrap);
     g.restore(payload.tree, panes);
     window.api.window.own(payload.panes.map(p => p.sessionId).filter(Boolean));
@@ -236,6 +236,7 @@ window.App = (() => {
   function renderTabs() {
     const box = $('#tabs'); box.innerHTML = '';
     const dotColor = (pp) => { if (pp.serial) return pp.serial.color || ''; const ph = pp.hostId ? Hosts.byId(pp.hostId) : null; return (ph && ph.color) || ''; };
+    const cc = (pp) => pp.claude ? h('img', { class: 'cc' + (pp.claude.busy ? ' busy' : ''), src: '../../assets/claude.png', alt: '', title: 'Claude Code' + (pp.claude.busy ? ' (working)' : '') }) : null;
     const target = (pp) => pp.serial ? Serial.describe(pp.serial) : pp.local ? pp.profile.command : `${pp.entry.username || ''}@${pp.entry.host}:${pp.entry.port || 22}`;
     for (const g of app.tabs) {
       const p = g.activePane || g.panes[0]; if (!p) continue;
@@ -245,9 +246,9 @@ window.App = (() => {
       const segs = split ? g.panes.map(pp => {
         return h('span', { class: 'seg' + (pp === g.activePane ? ' cur' : '') + (pp.status !== 'connected' && pp.status !== 'connecting' ? ' dead' : ''), title: target(pp),
           onClick: (e) => { e.stopPropagation(); activateTab(g.id); g.focus(pp); } },
-          dotColor(pp) ? h('span', { class: 'hc', style: { background: dotColor(pp) } }) : null,
-          h('span', { class: 'title' }, pp.title + (pp.status === 'connecting' ? '…' : '')));
-      }) : [h('span', { class: 'title' }, p.title + (p.status === 'connecting' ? '…' : ''))];
+          dotColor(pp) ? h('span', { class: 'hc', style: { background: dotColor(pp) } }) : null, cc(pp),
+          h('span', { class: 'title' }, pp.label + (pp.status === 'connecting' ? '…' : '')));
+      }) : [cc(p), h('span', { class: 'title' }, p.label + (p.status === 'connecting' ? '…' : ''))];
       const el = h('div', { class: 'tab' + (g.id === app.activeId ? ' active' : '') + (inactive ? ' inactive' : '') + (split ? ' split' : ''), dataset: { id: g.id }, title: split ? '' : target(p) + (inactive ? ' (' + t('tab.inactive') + ')' : ''), onClick: () => activateTab(g.id), onAuxclick: (e) => { if (e.button === 1) closeTab(g.id); } },
         !split && dotColor(p) ? h('span', { class: 'hc', style: { background: dotColor(p) } }) : null,
         ...segs,
