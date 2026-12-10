@@ -30,7 +30,7 @@
       {
         "provider": "github",
         "owner": "krdq-source",
-        "repo": "terhui-releases",
+        "repo": "terhui",
         "releaseType": "draft"
       }
     ],

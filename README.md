@@ -13,17 +13,23 @@ npm run dist:linux # AppImage + deb   (dist:win → Setup installer + portable e
 
 ## Releases and updates
 
-Installed copies check [krdq-source/terhui-releases](https://github.com/krdq-source/terhui-releases) on start and every
+Installed copies check [the releases of this repo](https://github.com/krdq-source/terhui/releases) on start and every
 4 hours (Settings → General → Updates). The Windows installer, AppImage and deb download the update in the background
 and install it on "Restart and update" or on the next quit; the deb asks for the admin password (pkexec). The portable
 exe and the unsigned macOS app only show that a new version exists and link to its release page.
 
-1. Bump `version` in package.json.
-2. On each OS you ship: `npm run release:linux` / `release:win` / `release:mac`. This builds and uploads everything,
-   including `latest*.yml` and `*.blockmap` (the updater needs them), into the draft release `v<version>`.
-3. `npm run release:publish [notes.md]` makes the draft public. Clients never see a half-uploaded draft.
+Releases are built by GitHub Actions (`.github/workflows/release.yml`):
 
-The scripts take a token from `GH_TOKEN` or from `gh auth token`; it needs Contents read & write on terhui-releases.
+1. Bump `version` in package.json and commit.
+2. `git tag v<version> && git push origin main v<version>`.
+
+The workflow creates the draft release `v<version>`, builds Linux (AppImage, deb), Windows (installer, portable) and
+macOS (dmg, arm64) on their own runners, uploads everything including `latest*.yml` and `*.blockmap` (the updater needs
+them), then publishes the release with the commit subjects since the previous tag as notes. Clients never see a
+half-uploaded draft; if a build fails the draft stays unpublished and the workflow can be re-run.
+
+By hand, the same steps are `npm run release:linux` / `release:win` / `release:mac` on each OS and then
+`npm run release:publish [notes.md]`; the scripts take a token from `GH_TOKEN` or `gh auth token` (Contents read & write).
 To try an update without publishing, serve a `dist` folder over HTTP and start a packaged build with
 `TERHUI_UPDATE_URL=http://host:port/` (it then reads `latest*.yml` from there).
 

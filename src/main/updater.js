@@ -9,7 +9,7 @@ const https = require('https');
 const { EventEmitter } = require('events');
 
 // keep in sync with build.publish in package.json (test/updater.test.js checks it)
-const FEED = { provider: 'github', owner: 'krdq-source', repo: 'terhui-releases' };
+const FEED = { provider: 'github', owner: 'krdq-source', repo: 'terhui' };
 const CHECK_EVERY = 4 * 3600 * 1000;
 const FIRST_CHECK = 15 * 1000;
 

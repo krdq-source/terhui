@@ -1,4 +1,5 @@
 // Publish a release that installed copies pick up through the built-in updater.
+//   node scripts/release.js prepare                 create the draft release v<version> (CI does this once before the parallel builds)
 //   node scripts/release.js build [linux|win|mac]   build here and upload to the draft release v<version>
 //   node scripts/release.js publish [notes.md]      make the draft public (optionally setting its notes)
 // Every platform is built on its own OS and uploads into the same draft; clients only see it once it is published.
@@ -34,6 +35,14 @@ function api(method, url, body) {
   });
 }
 
+async function prepare() {
+  const list = await api('GET', `/repos/${feed.owner}/${feed.repo}/releases?per_page=30`);
+  const rel = list.find(r => r.tag_name === tag);
+  if (rel) { console.log(`${tag} exists (${rel.draft ? 'draft' : 'published'}): ${rel.html_url}`); if (!rel.draft) process.exit(1); return; }
+  const done = await api('POST', `/repos/${feed.owner}/${feed.repo}/releases`, { tag_name: tag, name: tag, draft: true, ...(process.env.GITHUB_SHA ? { target_commitish: process.env.GITHUB_SHA } : {}) });
+  console.log(`created draft ${done.html_url}`);
+}
+
 async function publish(notesFile) {
   const list = await api('GET', `/repos/${feed.owner}/${feed.repo}/releases?per_page=30`);
   const rel = list.find(r => r.tag_name === tag);
@@ -55,9 +64,11 @@ if (cmd === 'build') {
   const bin = path.join(root, 'node_modules', '.bin', process.platform === 'win32' ? 'electron-builder.cmd' : 'electron-builder');
   const r = spawnSync(bin, [...TARGETS[platform], '--publish', 'always'], { cwd: root, stdio: 'inherit', shell: process.platform === 'win32', env: { ...process.env, GH_TOKEN: token() } });
   process.exit(r.status == null ? 1 : r.status);
+} else if (cmd === 'prepare') {
+  prepare().catch((e) => { console.error(e.message); process.exit(1); });
 } else if (cmd === 'publish') {
   publish(arg).catch((e) => { console.error(e.message); process.exit(1); });
 } else {
-  console.error('usage: node scripts/release.js build [linux|win|mac] | publish [notes.md]');
+  console.error('usage: node scripts/release.js prepare | build [linux|win|mac] | publish [notes.md]');
   process.exit(1);
 }
